@@ -1,4 +1,4 @@
-# Hapa AG – Electron AI + P2P Sandbox
+# Hapa Dev Proto / Hapa AG Mac – Electron AI + P2P Sandbox
 
 Hapa AG is a desktop Electron application that combines:
 
@@ -10,6 +10,18 @@ Hapa AG is a desktop Electron application that combines:
 - **P2P Hypercore Manager** – an experimental UI for creating/joining Hypercore logs and syncing them over Hyperswarm.
 
 The app is built with **Electron**, **React + TypeScript**, and **Vite**.
+
+## Hapa node role and verified scope
+
+Verified from this repository on 2026-05-21: this repo is the Mac-side Hapa AG / Hapa Dev Proto workbench. It is the user-facing Electron shell for chat, cards, local media/AI workflows, Hypercore experiments, the 3D Nexus, and local debug automation. It also contains a `nodes/` directory with several local node-service prototypes and references to the wider Hapa node ecosystem.
+
+Inferred ecosystem role: this repo acts as the Hapa operator workbench and orchestration surface rather than a single headless service. It links UI work, local storage, provider credentials, local inference, P2P logs, and node-service experiments into one desktop development station.
+
+Global wiki links:
+
+- `/Users/calderwong/Desktop/Hapa_Worldbuilding_Wiki/Nodes/Existing/hapa-dev-proto.md`
+- `[[Nodes/Existing/hapa-dev-proto|hapa-dev-proto]]`
+- `[[Cards/Hapa Dev Proto Cards/Index|Hapa Dev Proto Card Vector Index]]`
 
 ---
 
@@ -211,7 +223,24 @@ For the full reference (including auth examples and an Operator Reality Panel sm
 
 - `docs/reference/HAPA_NODE_API_REFERENCE.md`
 
-Auth is via `Authorization: Bearer <token>` (preferred) or `?token=<token>`.
+Auth is via `Authorization: Bearer ***` (preferred) or `?token=<token>`.
+
+### Data inputs and outputs
+
+Primary inputs:
+
+- User chat messages and local media attachments handled through the renderer and Electron IPC bridge.
+- API keys and provider configuration entered through Settings and persisted locally with Electron storage.
+- Imported files/cards processed by Card Library, Wormhole, Pipeline, and media extraction flows.
+- Local GGUF model files and `llama-server` paths for llama.cpp workflows.
+- Optional P2P Hypercore names and log entries in the P2P manager.
+
+Primary outputs:
+
+- Local card-library state, generated summaries, key terms, wiki entries, media derivatives, and pipeline outputs.
+- Local Hypercore/Hyperswarm append-only storage under ignored runtime storage paths.
+- Renderer state and diagnostic snapshots exposed only through the opt-in loopback Debug API.
+- Packaged Electron builds under ignored build output directories.
 
 ---
 
@@ -251,7 +280,7 @@ Use this feature only on networks and with data you are comfortable experimentin
   - `Product_Requirements_Document.md` – Product requirements and scope.
   - `APPLES/BANANAS.md` – Banana rewards log.
   - `APPLES/ROSES.md` – Roses log for significant user help.
-  - `LICENSE` – Modified MIT license for this project.
+  - `LICENSE` – Project-level MIT license for this project.
 
 ---
 
@@ -275,6 +304,14 @@ Notes:
 
 - The `test` script runs `node --test tests`.
 - Keep tests pure (no network, no Electron runtime) unless explicitly writing an integration smoke test.
+
+---
+
+## License and Bananas attribution
+
+Project-level license: MIT under **Hapa.ai / Calder Wong**. See `LICENSE`.
+
+Bananas attribution option: contributors may opt into Bananas work-contribution tracking for attribution in Hapa logs such as `APPLES/BANANAS.md`. Bananas are an attribution and contribution-recording ritual, not an additional license restriction and not a substitute for preserving third-party license notices.
 
 ---
 

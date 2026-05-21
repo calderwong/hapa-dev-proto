@@ -165,4 +165,6 @@ For issues and questions:
 
 ## License
 
-Proprietary - Hapa.AI
+Project-level license: MIT under Hapa.ai / Calder Wong. See `LICENSE`.
+
+Bananas attribution option: contributors may opt into Bananas work-contribution tracking for attribution in Hapa logs. This is an attribution ritual, not an added license restriction, and third-party notices must remain preserved.
