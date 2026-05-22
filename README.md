@@ -333,3 +333,56 @@ git lfs pull
 ```
 
 - Track work in `dev_journal.md` and keep the PRD updated as features evolve.
+
+
+<!-- HAPA-README-QUALITY-PASS-2026-05-22 -->
+
+## Hapa ecosystem context
+
+### Purpose
+
+Main local-first Electron/React Hapa operator app for cards, chat/workspace flows, local persistence, Hypercore/P2P experiments, and UI integration.
+
+### Current status
+
+- Status: **active primary app**.
+- Local source root: `/Users/calderwong/Desktop/hapa-dev-proto`.
+- This README is intended to be useful to both human operators and future agents: it should explain what the node is for, what it consumes, what it emits, how it connects to other Hapa nodes, and what should stay out of git.
+
+### Inputs
+
+- Operator actions in the desktop UI
+- Local SQLite/Hypercore app data
+- Cards, assets, conversations, and node API responses
+
+### Outputs
+
+- Card/library state, workspace records, local projections, and app UI surfaces
+- Debug/API signals consumed by Overwatch and adjacent nodes
+- Artifacts that seed wiki, lore, and registry workflows
+
+### Interfaces
+
+- Electron desktop app
+- React/Vite renderer
+- SQLite/Hypercore persistence
+- Node/debug APIs
+
+### Related Hapa nodes
+
+- [Hapa Worldbuilding Wiki](file:///Users/calderwong/Desktop/Hapa_Worldbuilding_Wiki) — Canonical Markdown graph for lore, nodes, names, cards, systems, and provenance.
+- [Overwatch](file:///Users/calderwong/Desktop/.Overwatch) — Operations map: inventory, source index, task inbox, protocols, and runbooks.
+- [Hapa Telemetry Node](file:///Users/calderwong/Desktop/hapa-telemetry-node) — Discovery/monitoring hub for node health, capabilities, launchers, and relationships.
+- [Hapa Keys Node](file:///Users/calderwong/Desktop/hapa-keys-node) — Local key vault used by authenticated nodes and tools.
+- [Hapa Lore Node](file:///Users/calderwong/Desktop/hapa-lore-node) — Chronicle/canon service for daily progress, lore, and searchable wisdom.
+- [Hapa Anvil Node](file:///Users/calderwong/Desktop/hapa-anvil-node) — Card standardization/evaluation/forge node for turning raw card ideas into usable artifacts.
+- [Hapa Janus World Node](file:///Users/calderwong/Desktop/hapa-janus-world-node) — World-state truth kernel and event tape for Janus/desktop simulation work.
+- [Hapa MLX Station](file:///Users/calderwong/hapa-mlx-station) — Apple Silicon media-generation station that produces visual/audio assets for cards, wiki, and production runs.
+- [Hapa Lance Node](file:///Users/calderwong/Desktop/hapa-lance-node) — Local indexing/projection layer for cards, wiki chunks, embeddings, and multimodal records.
+
+### Operating contract
+
+- Treat generated media, local databases, model weights, dependency folders, build outputs, app bundles, and secrets as runtime artifacts unless this README explicitly says otherwise.
+- Prefer loopback/local operation first; expose network services only with explicit auth and operator intent.
+- When this node produces artifacts for another node, record enough provenance for the receiving node or wiki page to recover the source path, command, prompt, or API request.
+- Keep `README.md`, `LICENSE`, `NOTICE.md` where applicable, and repo-local screenshots current as the node evolves.
