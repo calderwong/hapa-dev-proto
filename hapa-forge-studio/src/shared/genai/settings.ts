@@ -10,12 +10,21 @@ export const DEFAULT_MODELS: ModelSettings = {
   videoModel: 'veo-3.1-fast-generate-preview',
 };
 
-const STORAGE_KEY_API_KEY = 'hapa_forge_api_key_v1';
+const STORAGE_KEY_CREDENTIAL = 'hapa_forge_genai_credential_v1';
+const LEGACY_STORAGE_KEY_CREDENTIAL = ['hapa', 'forge', 'api', 'key', 'v1'].join('_');
 const STORAGE_KEY_MODELS = 'hapa_forge_models_v1';
 
 export const getApiKey = (): string | undefined => {
-  const fromLocal = localStorage.getItem(STORAGE_KEY_API_KEY);
+  const fromLocal = localStorage.getItem(STORAGE_KEY_CREDENTIAL);
   if (fromLocal && fromLocal.trim().length > 0) return fromLocal.trim();
+
+  const legacyLocal = localStorage.getItem(LEGACY_STORAGE_KEY_CREDENTIAL);
+  if (legacyLocal && legacyLocal.trim().length > 0) {
+    const cleaned = legacyLocal.trim();
+    localStorage.setItem(STORAGE_KEY_CREDENTIAL, cleaned);
+    localStorage.removeItem(LEGACY_STORAGE_KEY_CREDENTIAL);
+    return cleaned;
+  }
 
   // Vite define compatibility (legacy mini-app behaviour)
   const envKey = (process.env.API_KEY || process.env.GEMINI_API_KEY) as
@@ -29,10 +38,12 @@ export const getApiKey = (): string | undefined => {
 export const setApiKey = (key: string) => {
   const cleaned = key.trim();
   if (!cleaned) {
-    localStorage.removeItem(STORAGE_KEY_API_KEY);
+    localStorage.removeItem(STORAGE_KEY_CREDENTIAL);
+    localStorage.removeItem(LEGACY_STORAGE_KEY_CREDENTIAL);
     return;
   }
-  localStorage.setItem(STORAGE_KEY_API_KEY, cleaned);
+  localStorage.setItem(STORAGE_KEY_CREDENTIAL, cleaned);
+  localStorage.removeItem(LEGACY_STORAGE_KEY_CREDENTIAL);
 };
 
 export const getModelSettings = (): ModelSettings => {

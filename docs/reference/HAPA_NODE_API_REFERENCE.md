@@ -153,25 +153,25 @@ curl http://127.0.0.1:46830/health
 Authenticated call:
 
 ```bash
-curl -H "Authorization: Bearer local-dev" http://127.0.0.1:46830/v1/renderer/state
+curl -H "Authorization: Bearer ${HAPA_DEBUG_TOKEN}" http://127.0.0.1:46830/v1/renderer/state
 ```
 
 Navigate to Operator panel:
 
 ```bash
-curl -H "Authorization: Bearer local-dev" "http://127.0.0.1:46830/v1/renderer/navigate?path=/operator"
+curl -H "Authorization: Bearer ${HAPA_DEBUG_TOKEN}" "http://127.0.0.1:46830/v1/renderer/navigate?path=/operator"
 ```
 
 Wait until Operator panel has a snapshot:
 
 ```bash
-curl -H "Authorization: Bearer local-dev" "http://127.0.0.1:46830/v1/checks/operator-panel-ready?requireSnapshot=true"
+curl -H "Authorization: Bearer ${HAPA_DEBUG_TOKEN}" "http://127.0.0.1:46830/v1/checks/operator-panel-ready?requireSnapshot=true"
 ```
 
 Trigger rebuild (bypasses UI confirm):
 
 ```bash
-curl -H "Authorization: Bearer local-dev" http://127.0.0.1:46830/v1/ipc/persistence-rebuild-card-library-index
+curl -H "Authorization: Bearer ${HAPA_DEBUG_TOKEN}" http://127.0.0.1:46830/v1/ipc/persistence-rebuild-card-library-index
 ```
 
 ---
