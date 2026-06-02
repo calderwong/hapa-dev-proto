@@ -27,7 +27,7 @@ Represent companion material with a vault manifest, content hash, source citatio
 
 ## Publication Position
 
-- Current HEAD can become a source package after the generated `dist-renderer` files are removed from tracking and final archive/gitleaks checks pass.
+- Current HEAD is positioned as a source package once final archive/gitleaks checks pass; generated renderer files are ignored and not tracked.
 - Existing public remote/history remains a separate history-hold decision; use clean import or approved history strategy before public release if old history is not cleared.
 - Do not push, rewrite history, move heavy assets, copy DBs, or start Hypercore transfers without the matching operator gate.
 
