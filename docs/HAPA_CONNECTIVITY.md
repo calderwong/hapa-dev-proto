@@ -59,7 +59,7 @@ This repo is a user-facing Hapa app surface that should link back to the shared 
 - Publication wave: `held_until_remote_history_decision`
 - Current assembly gate: `clean_import_or_reviewed_remote_history`
 
-Source code, docs, schemas, and tiny fixtures are Git candidates after preflight. Runtime DBs, WAL/SHM files, local tokens, generated media, model weights, logs, app bundles, and vault exports stay out of public Git and should be represented by pointer manifests or rebuild instructions.
+Source code, docs, schemas, tiny fixtures, and intentional small static UI assets are Git candidates after preflight. Runtime DBs, WAL/SHM files, local tokens, generated media, model weights, logs, app bundles, and vault exports stay out of public Git and should be represented by pointer manifests or rebuild instructions.
 
 ## Open Gates
 

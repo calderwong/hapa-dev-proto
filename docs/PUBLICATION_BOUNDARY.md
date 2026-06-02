@@ -9,6 +9,7 @@ Git candidates after preflight:
 - Electron, React, TypeScript, node-service, and test source.
 - `README.md`, `AGENTS.md`, `SECURITY.md`, `docs/`, and `.mind` protocol notes that are source-facing.
 - Small SVG UI assets and node icons used by the source UI.
+- Small static UI images/GIFs already required by the app shell, pet portal, and bundled demo surfaces.
 - Package manifests and scripts required to build/test the app.
 - Small JSON fixtures that define source protocols or UI configuration.
 
