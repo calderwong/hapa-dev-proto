@@ -1,6 +1,6 @@
 /**
  * Persistence Layer Singleton
- * 
+ *
  * Shared module for the SQLite projection engine.
  * Can be imported by main.ts, pipeline.ts, and other electron modules.
  */
@@ -21,12 +21,12 @@ let initialized = false;
  */
 export async function initPersistence(): Promise<void> {
   if (initialized) return;
-  
+
   try {
     const dbPath = path.join(app.getPath('userData'), 'persistence.db');
     adapter = new SqliteAdapter(dbPath);
     await adapter.initialize();
-    
+
     const stats = await adapter.getStats();
     console.log('[Persistence] Initialized. Cards:', stats.cardCount, 'Wiki:', stats.wikiNodeCount);
     initialized = true;
@@ -102,6 +102,129 @@ export function isPersistenceReady(): boolean {
   return adapter !== null && adapter.isReady();
 }
 
+const pickString = (...values: any[]): string | undefined => {
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return undefined;
+};
+
+const inferMediaKindFromValue = (value: any): string | undefined => {
+  const raw = pickString(value);
+  if (!raw) return undefined;
+  const lc = raw.toLowerCase();
+  if (lc.startsWith('data:image/')) return 'image';
+  if (lc.startsWith('data:video/')) return 'video';
+  if (lc.startsWith('data:audio/')) return 'audio';
+  const clean = lc.split('?')[0].split('#')[0];
+  if (/\.(png|jpe?g|gif|webp|bmp|svg)$/.test(clean)) return 'image';
+  if (/\.(mp4|mov|m4v|webm|mkv|avi)$/.test(clean)) return 'video';
+  if (/\.(mp3|wav|m4a|aac|flac|ogg)$/.test(clean)) return 'audio';
+  return undefined;
+};
+
+const getDirectMediaKind = (entry: any): string | undefined => {
+  const cardRecord = entry?.cardRecord;
+  return pickString(
+    entry?.mediaKind,
+    cardRecord?.mediaKind,
+    cardRecord?.video ? 'video' : undefined,
+    cardRecord?.audio ? 'audio' : undefined,
+    cardRecord?.image ? 'image' : undefined,
+    cardRecord?.kind === 'message' || cardRecord?.message ? 'message' : undefined,
+    cardRecord?.type === 'pet' ? 'pet' : undefined,
+  );
+};
+
+const getDirectMediaLocalPath = (entry: any): string | undefined => {
+  const cardRecord = entry?.cardRecord;
+  return pickString(
+    entry?.mediaLocalPath,
+    cardRecord?.mediaLocalPath,
+    cardRecord?.image?.localPath,
+    cardRecord?.video?.localPath,
+    cardRecord?.audio?.localPath,
+    cardRecord?.mediaPrompts?.generated_image_local,
+    cardRecord?.sourceImage?.localPath,
+    cardRecord?.sourceImage?.imagePath,
+  );
+};
+
+export function buildCardIndexProjectionMetadata(entry: any, fallbackId?: string): Record<string, unknown> {
+  const id = pickString(entry?.cardId, entry?.id, entry?.coreName, fallbackId) || '';
+  const cardRecord = entry?.cardRecord;
+  const children = Array.isArray(cardRecord?.children) ? cardRecord.children : [];
+  const imageChild = children.find((child: any) => pickString(child?.thumbnail, child?.imageUrl, child?.imagePath, child?.localPath));
+  const videoChild = children.find((child: any) => pickString(child?.videoPath, child?.localPath, child?.mediaLocalPath));
+
+  const directMediaKind = getDirectMediaKind(entry);
+  const directMediaLocalPath = getDirectMediaLocalPath(entry);
+
+  const representativeThumbnail = pickString(
+    entry?.representativeThumbnail,
+    entry?.thumbnail,
+    cardRecord?.thumbnail,
+    cardRecord?.image?.imageUrl,
+    cardRecord?.image?.url,
+    cardRecord?.image?.remoteUrl,
+    cardRecord?.image?.localPath,
+    cardRecord?.mediaPrompts?.generated_image_local,
+    cardRecord?.sourceImage?.imagePath,
+    cardRecord?.sourceImage?.localPath,
+    imageChild?.thumbnail,
+    imageChild?.imageUrl,
+    imageChild?.imagePath,
+    imageChild?.localPath,
+  );
+
+  const representativeMediaCandidate = [
+    {
+      path: pickString(entry?.representativeMediaLocalPath),
+      kind: pickString(entry?.representativeMediaKind) || inferMediaKindFromValue(entry?.representativeMediaLocalPath),
+    },
+    {
+      path: pickString(videoChild?.videoPath, videoChild?.localPath, videoChild?.mediaLocalPath),
+      kind: 'video',
+    },
+    {
+      path: directMediaLocalPath,
+      kind: directMediaKind || inferMediaKindFromValue(directMediaLocalPath),
+    },
+    {
+      path: pickString(imageChild?.localPath, imageChild?.imagePath, imageChild?.mediaLocalPath),
+      kind: 'image',
+    },
+  ].find((candidate) => !!candidate.path);
+
+	  return {
+	    coreName: pickString(entry?.coreName, id),
+	    coreKey: pickString(entry?.coreKey),
+	    coreDiscoveryKey: pickString(entry?.coreDiscoveryKey),
+	    provider: pickString(entry?.provider),
+	    model: pickString(entry?.model),
+	    thumbnail: pickString(entry?.thumbnail, representativeThumbnail),
+	    mediaLocalPath: directMediaLocalPath,
+	    parentCardId: pickString(entry?.parentCardId, cardRecord?.parentCardId),
+	    mediaKind: directMediaKind,
+	    name: pickString(entry?.name, cardRecord?.name, cardRecord?.title, cardRecord?.cardData?.name),
+	    createdAt: pickString(entry?.createdAt, cardRecord?.createdAt),
+	    updatedAt: pickString(entry?.updatedAt, cardRecord?.updatedAt),
+	    representativeThumbnail,
+	    representativeMediaLocalPath: representativeMediaCandidate?.path,
+	    representativeMediaKind: representativeMediaCandidate?.kind,
+	    memberOfSets: Array.isArray(entry?.memberOfSets) ? entry.memberOfSets : undefined,
+	    containedCards: Array.isArray(entry?.containedCards) ? entry.containedCards : undefined,
+	    containedCardCount:
+	      typeof entry?.containedCardCount === 'number'
+	        ? entry.containedCardCount
+	        : Array.isArray(entry?.containedCards)
+	          ? entry.containedCards.length
+	          : undefined,
+	  };
+	}
+
 /**
  * Emit a card creation/update event to the persistence layer.
  */
@@ -110,7 +233,7 @@ export async function emitCardEvent(
   cardData: Partial<CardCreatedPayload>
 ): Promise<void> {
   if (!adapter || !adapter.isReady()) return;
-  
+
   try {
     const event: HypercoreEvent<CardCreatedPayload> = {
       type,
@@ -129,7 +252,7 @@ export async function emitCardEvent(
       },
       timestamp: new Date().toISOString(),
     };
-    
+
     await adapter.applyEvent(event);
   } catch (err) {
     console.error('[Persistence] Event emit failed:', err);
@@ -143,7 +266,7 @@ export async function emitCardEvents(
   cards: Array<{ type: 'CARD_CREATED' | 'CARD_UPDATED'; data: Partial<CardCreatedPayload> }>
 ): Promise<void> {
   if (!adapter || !adapter.isReady()) return;
-  
+
   try {
     const events: HypercoreEvent[] = cards.map(({ type, data }) => ({
       type,
@@ -162,7 +285,7 @@ export async function emitCardEvents(
       },
       timestamp: new Date().toISOString(),
     }));
-    
+
     await adapter.applyEvents(events);
     console.log(`[Persistence] Batch indexed ${events.length} cards`);
   } catch (err) {

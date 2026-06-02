@@ -8,10 +8,12 @@ import { CardConnections } from './CardConnections';
 import { NexusNavigator } from './NexusNavigator';
 import { Spaceship } from './Spaceship';
 import { useViewer3DStore } from './viewer3DStore';
-import { 
-    extractGraphFromCard, 
-    addCardRelationships, 
-    type GraphNode 
+import { MODE_CONFIG, animationSpeedToMs } from '../../gravity/uiModes';
+import { useUiModeStore } from '../../gravity/useUiModeStore';
+import {
+    extractGraphFromCard,
+    addCardRelationships,
+    type GraphNode
 } from './graphTypes';
 
 const toFileUrl = (p?: string): string | undefined => {
@@ -38,7 +40,7 @@ const calculateTier = (card: CardData): 'common' | 'uncommon' | 'rare' | 'epic' 
     if (card.cardRecord?.keyTerms?.length) badges.push('keyTerms');
     if (card.cardRecord?.imageSet?.images?.length) badges.push('images');
     if (card.mediaKind === 'video') badges.push('video');
-    
+
     if (badges.length >= 4) return 'mythic';
     if (badges.length >= 3) return 'legendary';
     if (badges.length >= 2) return 'epic';
@@ -155,15 +157,15 @@ const calculateConstellationPositions = (
     contextCards: CardData[] = [] // Nearby cards for context
 ): Map<string, [number, number, number]> => {
     const positions = new Map<string, [number, number, number]>();
-    
+
     // Focused card at center
     positions.set(focusedCard.cardId, [0, 0, 0]);
-    
+
     // Parent above
     if (parentCard) {
         positions.set(parentCard.cardId, [0, 2.5, -1.5]);
     }
-    
+
     // Children in arc below
     childCards.forEach((child, i) => {
         const angle = (i - (childCards.length - 1) / 2) * 0.6;
@@ -171,18 +173,18 @@ const calculateConstellationPositions = (
         const z = Math.cos(angle) * 1.5 - 1;
         positions.set(child.cardId, [x, -2.5, z]);
     });
-    
+
     // Siblings on sides (closer to center)
     siblingCards.forEach((sibling, i) => {
         const side = i % 2 === 0 ? 1 : -1;
         const offset = Math.floor(i / 2) + 1;
         positions.set(sibling.cardId, [side * 3 * offset, 0, -1]);
     });
-    
+
     // Context cards - arrange in a ring around the constellation
     contextCards.forEach((card, i) => {
         if (positions.has(card.cardId)) return; // Skip if already positioned
-        
+
         const angle = (i / contextCards.length) * Math.PI * 2 + Math.PI / 4;
         const radius = 5;
         const x = Math.cos(angle) * radius;
@@ -190,7 +192,7 @@ const calculateConstellationPositions = (
         const y = (Math.random() - 0.5) * 1; // Slight vertical variation
         positions.set(card.cardId, [x, y, z]);
     });
-    
+
     return positions;
 };
 
@@ -205,7 +207,9 @@ const CameraRig: React.FC<{
     pose: CameraPose | null;
     orbitRef: React.MutableRefObject<any | null>;
     onArrive?: () => void;
-}> = ({ pose, orbitRef, onArrive }) => {
+    lerpT: number;
+    reduceMotion: boolean;
+}> = ({ pose, orbitRef, onArrive, lerpT, reduceMotion }) => {
     const { camera } = useThree();
     const poseRef = useRef<CameraPose | null>(null);
     const settledFramesRef = useRef(0);
@@ -217,14 +221,29 @@ const CameraRig: React.FC<{
         hasArrivedRef.current = false;
     }, [pose]);
 
-    useFrame(() => {
+    useFrame((_state, delta) => {
         const currentPose = poseRef.current;
         const controls = orbitRef.current;
         if (!currentPose || !controls) return;
 
-        const t = 0.12;
         const [tx, ty, tz] = currentPose.target;
         const [px, py, pz] = currentPose.position;
+
+        if (reduceMotion) {
+            controls.target.set(tx, ty, tz);
+            camera.position.set(px, py, pz);
+            controls.update();
+
+            if (!hasArrivedRef.current) {
+                hasArrivedRef.current = true;
+                poseRef.current = null;
+                onArrive?.();
+            }
+            return;
+        }
+
+        const baseT = Math.max(0, Math.min(1, lerpT));
+        const t = 1 - Math.pow(1 - baseT, delta * 60);
 
         controls.target.set(
             lerp(controls.target.x, tx, t),
@@ -408,24 +427,53 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
     isSearching = false,
     onRequestMoreGlobal,
 }) => {
-    const { 
-        viewMode, 
+    const {
+        viewMode,
         globalMuted,
         focusCard,
         setGlobalMuted,
     } = useViewer3DStore();
-    
+
+    const uiMode = useUiModeStore((s) => s.mode);
+    const uiModeState = MODE_CONFIG[uiMode];
+    const uiAnimMs = animationSpeedToMs(uiModeState.animationSpeed);
+    const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || !window.matchMedia) return;
+        const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+        const handleChange = () => setPrefersReducedMotion(mediaQuery.matches);
+        handleChange();
+
+        if (typeof mediaQuery.addEventListener === 'function') {
+            mediaQuery.addEventListener('change', handleChange);
+            return () => mediaQuery.removeEventListener('change', handleChange);
+        }
+
+        mediaQuery.addListener(handleChange);
+        return () => mediaQuery.removeListener(handleChange);
+    }, []);
+
+    const cameraLerpT = useMemo(() => {
+        if (prefersReducedMotion) return 1;
+        const baselineMs = 280;
+        const baseT = 0.12;
+        const raw = baseT * (baselineMs / Math.max(1, uiAnimMs));
+        return Math.max(0.06, Math.min(0.22, raw));
+    }, [prefersReducedMotion, uiAnimMs]);
+
     // Find focused card and its relationships
-    const focusedCard = useMemo(() => 
+    const focusedCard = useMemo(() =>
         cards.find(c => c.cardId === focusedCardId) || cards[0],
         [cards, focusedCardId]
     );
-    
+
     const parentCard = useMemo(() => {
         const parentId = getCardParentId(focusedCard);
         return parentId ? cards.find(c => c.cardId === parentId) : undefined;
     }, [focusedCard, cards]);
-    
+
     const childCards = useMemo(() => {
         const focusedId = focusedCard?.cardId;
         if (!focusedId) return [];
@@ -443,34 +491,34 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
             .map((id) => cards.find((c) => c.cardId === id))
             .filter(Boolean) as CardData[];
     }, [cards, focusedCard]);
-    
+
     const siblingCards = useMemo(() => {
         if (!parentCard) return [];
         const parentId = parentCard.cardId;
-        return cards.filter(c => 
+        return cards.filter(c =>
             getCardParentId(c) === parentId &&
             c.cardId !== focusedCard?.cardId
         ).slice(0, 4); // Limit siblings shown
     }, [cards, parentCard, focusedCard]);
-    
+
     // Context cards - nearby cards that aren't directly related
     const contextCards = useMemo(() => {
         if (!focusedCard) return [];
-        
+
         const relatedIds = new Set<string>([focusedCard.cardId]);
         if (parentCard) relatedIds.add(parentCard.cardId);
         childCards.forEach(c => relatedIds.add(c.cardId));
         siblingCards.forEach(c => relatedIds.add(c.cardId));
-        
+
         // If we have few related cards, add some context
         if (relatedIds.size < 5 && cards.length > 1) {
             const focusedIndex = cards.findIndex(c => c.cardId === focusedCard.cardId);
             const nearby: CardData[] = [];
-            
+
             for (let i = 1; i <= 6 && nearby.length < 8; i++) {
                 const prevIndex = focusedIndex - i;
                 const nextIndex = focusedIndex + i;
-                
+
                 if (prevIndex >= 0 && !relatedIds.has(cards[prevIndex].cardId)) {
                     nearby.push(cards[prevIndex]);
                 }
@@ -482,7 +530,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
         }
         return [];
     }, [focusedCard, parentCard, childCards, siblingCards, cards]);
-    
+
     const [showComponents, setShowComponents] = useState(true);
     const [scopeMode, setScopeMode] = useState<'local' | 'global'>('local');
     const [formation, setFormation] = useState<FormationType>('spiral');
@@ -501,74 +549,74 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
     const orbitRef = useRef<any | null>(null);
     const [cameraPose, setCameraPose] = useState<CameraPose | null>(null);
     const lastAutoFocusedCardIdRef = useRef<string | null>(null);
-    
+
     // Extract graph nodes from focused card (components: images, videos, summaries, etc.)
     const graphData = useMemo(() => {
         if (!focusedCard) return { nodes: [], edges: [] };
-        
+
         // Extract nodes from focused card
         let { nodes, edges } = extractGraphFromCard(focusedCard);
-        
+
         // Add card relationships
         const withRelationships = addCardRelationships(cards, focusedCard.cardId, nodes, edges);
-        
+
         return withRelationships;
     }, [focusedCard, cards]);
-    
+
     // Calculate positions for component nodes (radiating from focused card)
     const componentPositions = useMemo(() => {
         const positions = new Map<string, [number, number, number]>();
-        
+
         // Get component nodes (non-card nodes)
         const componentNodes = graphData.nodes.filter(n => n.type !== 'card');
-        
+
         // Group by type for organized layout
         const byType: Record<string, GraphNode[]> = {};
         componentNodes.forEach(node => {
             if (!byType[node.type]) byType[node.type] = [];
             byType[node.type].push(node);
         });
-        
+
         // Position each type group in a sector
         const typeOrder = ['image', 'video', 'audio', 'transcript', 'summary', 'keyterm', 'text', 'wiki'];
         let typeIndex = 0;
-        
+
         typeOrder.forEach(type => {
             const nodesOfType = byType[type] || [];
             if (nodesOfType.length === 0) return;
-            
+
             // Each type gets a sector of the circle around the focused card
             const sectorAngle = (typeIndex / typeOrder.length) * Math.PI * 2;
             const baseRadius = 2.5;
-            
+
             nodesOfType.forEach((node, i) => {
                 const angle = sectorAngle + (i * 0.25) - (nodesOfType.length * 0.125);
                 const radius = baseRadius + (i % 2) * 0.5;
                 const x = Math.cos(angle) * radius;
                 const z = Math.sin(angle) * radius;
                 const y = (i % 3 - 1) * 0.4;
-                
+
                 positions.set(node.id, [x, y, z]);
             });
-            
+
             typeIndex++;
         });
-        
+
         return positions;
     }, [graphData.nodes]);
-    
+
     // Build component connections
     const componentConnections = useMemo(() => {
         if (!showComponents || scopeMode === 'global') return [];
-        
+
         return graphData.edges
             .filter(edge => edge.type === 'card-component' || edge.type === 'derived-from')
             .map(edge => {
-                const fromPos = edge.fromId === focusedCard?.cardId 
+                const fromPos = edge.fromId === focusedCard?.cardId
                     ? [0, 0, 0] as [number, number, number]
                     : componentPositions.get(edge.fromId) || [0, 0, 0];
                 const toPos = componentPositions.get(edge.toId) || [0, 0, 0];
-                
+
                 return {
                     fromCardId: edge.fromId,
                     toCardId: edge.toId,
@@ -578,7 +626,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                 };
             });
     }, [graphData.edges, focusedCard, componentPositions, showComponents, scopeMode]);
-    
+
     const cardsToRender = useMemo(() => {
         if (scopeMode === 'global') {
             return cards;
@@ -705,7 +753,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
         lastAutoFocusedCardIdRef.current = id;
         focusCameraOnCard(id, 'focus');
     }, [focusedCard?.cardId, focusCameraOnCard, scopeMode]);
-    
+
     // Build connections
     const connections = useMemo(() => {
         const conns: any[] = [];
@@ -761,7 +809,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
             }
             return conns;
         }
-        
+
         if (parentCard && focusedCard) {
             const parentPos = cardPositions.get(parentCard.cardId) || [0, 3, -2];
             const focusedPos = cardPositions.get(focusedCard.cardId) || [0, 0, 0];
@@ -773,7 +821,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                 type: 'parent-child',
             });
         }
-        
+
         childCards.forEach(child => {
             const childPos = cardPositions.get(child.cardId) || [0, -3, 0];
             const fromId = focusedCard?.cardId;
@@ -802,7 +850,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                 type: 'sibling',
             });
         });
-        
+
         return conns;
     }, [scopeMode, filteredCards, cardPositions, parentCard, focusedCard, childCards, siblingCards, globalEdgeCap]);
 
@@ -824,7 +872,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
             return true;
         });
     }, [componentConnections, edgeFilterFlow, edgeFilterParts]);
-    
+
     // Navigation handlers
     const handleNavigateParent = useCallback(() => {
         if (parentCard) {
@@ -832,31 +880,36 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
             onCardSelect?.(parentCard.cardId);
         }
     }, [parentCard, focusCard, onCardSelect]);
-    
+
     const handleNavigateChild = useCallback((index: number) => {
         if (childCards[index]) {
             focusCard(childCards[index].cardId);
             onCardSelect?.(childCards[index].cardId);
         }
     }, [childCards, focusCard, onCardSelect]);
-    
+
     const handleNavigateNext = useCallback(() => {
         if (siblingCards.length > 0) {
             focusCard(siblingCards[0].cardId);
             onCardSelect?.(siblingCards[0].cardId);
         }
     }, [siblingCards, focusCard, onCardSelect]);
-    
+
     const handleNavigatePrev = useCallback(() => {
         if (siblingCards.length > 1) {
             focusCard(siblingCards[siblingCards.length - 1].cardId);
             onCardSelect?.(siblingCards[siblingCards.length - 1].cardId);
         }
     }, [siblingCards, focusCard, onCardSelect]);
-    
+
     // Keyboard shortcuts
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement | null;
+            const tag = target?.tagName ? String(target.tagName).toLowerCase() : '';
+            const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || !!target?.isContentEditable;
+            if (isTyping) return;
+
             switch (e.key) {
                 case '1': case '2': case '3': case '4': case '5':
                     // View modes handled by store
@@ -884,11 +937,11 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                     break;
             }
         };
-        
+
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [globalMuted, setGlobalMuted, onClose, handleNavigateParent, handleNavigateChild, handleNavigatePrev, handleNavigateNext]);
-    
+
     return (
         <div className="fixed inset-0 z-50 bg-black">
             {/* Close button */}
@@ -916,7 +969,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                     INSPECT
                 </button>
             </div>
-            
+
             {/* Title bar */}
             <div className="absolute top-4 left-4 z-50">
                 <div className="bg-gray-900/80 backdrop-blur-sm border border-cyan-500/30 rounded-lg px-4 py-2">
@@ -1177,7 +1230,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                                     WIDE
                                 </button>
                             </div>
-                            
+
                             {/* Ship Mode Toggle */}
                             <button
                                 onClick={() => setShipMode(v => !v)}
@@ -1211,7 +1264,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                                     <div className="mt-1 text-cyan-400">Hits: {hitCards.size}</div>
                                 </div>
                             )}
-                            
+
                             <div>
                                 <div className="text-[10px] uppercase tracking-widest text-gray-500 font-bold">Cards</div>
                                 <div className="mt-2 max-h-64 overflow-auto space-y-1">
@@ -1316,12 +1369,18 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                     </div>
                 </div>
             )}
-            
+
             {/* 3D Canvas */}
             <Canvas shadows>
                 <PerspectiveCamera makeDefault position={[0, 0, 8]} fov={50} />
-                <CameraRig pose={cameraPose} orbitRef={orbitRef} onArrive={() => setCameraPose(null)} />
-                
+                <CameraRig
+                    pose={cameraPose}
+                    orbitRef={orbitRef}
+                    lerpT={cameraLerpT}
+                    reduceMotion={prefersReducedMotion}
+                    onArrive={() => setCameraPose(null)}
+                />
+
                 {/* Lighting */}
                 <ambientLight intensity={0.2} />
                 <pointLight position={[10, 10, 10]} intensity={0.5} />
@@ -1333,19 +1392,19 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                     intensity={0.5}
                     castShadow
                 />
-                
+
                 {/* Background */}
                 <Stars radius={100} depth={50} count={5000} factor={4} saturation={0} fade speed={1} />
                 <color attach="background" args={['#0a0a1a']} />
-                
+
                 {/* Environment for reflections */}
                 <Suspense fallback={null}>
                     <Environment preset="night" />
                 </Suspense>
-                
+
                 {/* Connection lines */}
                 <CardConnections connections={filteredConnections} />
-                
+
                 {/* Cards */}
                 <Suspense fallback={null}>
                     {filteredCards.map(card => {
@@ -1353,19 +1412,19 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                         const isFocused = card.cardId === focusedCard?.cardId;
                         const isParent = card.cardId === parentCard?.cardId;
                         const isChild = childCards.some(c => c.cardId === card.cardId);
-                        
+
                         // Count children for this card
-                        const cardChildCount = cards.filter(c => 
+                        const cardChildCount = cards.filter(c =>
                             c.cardRecord?.parentCardId === card.cardId ||
                             c.parentCardId === card.cardId
                         ).length;
-                        
+
                         // Extract key terms as strings
                         const keyTermStrings = (card.cardRecord?.keyTerms || [])
                             .map((kt: any) => kt?.term || kt?.name || (typeof kt === 'string' ? kt : null))
                             .filter(Boolean)
                             .slice(0, 5);
-                        
+
                         // Extract lore from summaries or content
                         const loreText = (card.cardRecord as any)?.cardData?.lore
                             || (card.cardRecord as any)?.card_data?.lore
@@ -1397,7 +1456,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                             const arr = Array.isArray(t?.desires) ? t.desires : [];
                             return arr.filter(Boolean);
                         })();
-                        
+
                         return (
                             <Card3D
                                 key={card.cardId}
@@ -1438,7 +1497,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                         );
                     })}
                 </Suspense>
-                
+
                 {/* Component nodes (images, videos, summaries, etc.) */}
                 {showComponents && (
                     <Suspense fallback={null}>
@@ -1461,14 +1520,14 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                             })}
                     </Suspense>
                 )}
-                
+
                 {/* Component connection lines */}
                 {showComponents && filteredComponentConnections.length > 0 && (
                     <CardConnections connections={filteredComponentConnections} />
                 )}
-                
+
                 {/* Spaceship */}
-                <Spaceship 
+                <Spaceship
                     enabled={shipMode}
                     invertY={shipInvertY}
                     cardPositions={cardPositions}
@@ -1479,7 +1538,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                         onCardSelect?.(cardId);
                     }}
                 />
-                
+
                 {/* Controls - disabled when in ship mode */}
                 <OrbitControls
                     ref={orbitRef}
@@ -1492,7 +1551,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                     maxPolarAngle={Math.PI * 0.85}
                     minPolarAngle={Math.PI * 0.15}
                 />
-                
+
                 {/* Post-processing effects */}
                 <EffectComposer>
                     <Bloom
@@ -1517,7 +1576,7 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                     </div>
                 </div>
             )}
-            
+
             {/* Navigation Panel */}
             <NexusNavigator
                 onNavigateParent={handleNavigateParent}
@@ -1529,14 +1588,14 @@ export const Card3DViewer: React.FC<Card3DViewerProps> = ({
                 hasSiblings={siblingCards.length > 0}
                 childCount={childCards.length}
             />
-            
+
             {/* Compact status bar - top right */}
             <div className="absolute top-4 right-16 z-50 flex items-center gap-2">
                 <button
                     onClick={() => setShowComponents(!showComponents)}
                     className={`px-2 py-1 rounded text-[10px] font-mono transition-all ${
-                        showComponents 
-                            ? 'bg-cyan-900/50 border border-cyan-500/50 text-cyan-300' 
+                        showComponents
+                            ? 'bg-cyan-900/50 border border-cyan-500/50 text-cyan-300'
                             : 'bg-gray-900/70 border border-gray-700/50 text-gray-500'
                     }`}
                     title="Toggle component nodes (images, videos, summaries)"

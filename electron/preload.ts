@@ -46,6 +46,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('chat-stream', (_event, payload) => listener(payload));
     },
     bootRendererReady: () => ipcRenderer.send('boot:renderer-ready'),
+    hapaBootVideosList: () => ipcRenderer.invoke('hapa-boot-videos:list'),
+    hapaBootVideosOpenFolder: () => ipcRenderer.invoke('hapa-boot-videos:open-folder'),
+    hapaBootVideosAdd: (payload: {
+        sourcePath?: string;
+        fileName?: string;
+        bytesBase64?: string;
+        card?: any;
+    }) => ipcRenderer.invoke('hapa-boot-videos:add', payload || {}),
+    hapaBootVideosRemove: (payload: { path?: string; name?: string }) =>
+        ipcRenderer.invoke('hapa-boot-videos:remove', payload || {}),
     openaiStartAudioSession: () => ipcRenderer.invoke('openai-audio-start-session'),
     openaiAppendAudioChunk: (params: { sessionId: string; base64: string; mimeType: string }) =>
         ipcRenderer.invoke('openai-audio-append-chunk', params),
@@ -84,6 +94,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('wormhole-get-card-text', params),
     wormholeGetWikiIndex: () => ipcRenderer.invoke('wormhole-get-wiki-index'),
     readFileAsBase64: (filePath: string) => ipcRenderer.invoke('read-file-as-base64', filePath),
+    overwatchListFlows: () => ipcRenderer.invoke('overwatch:list-flows'),
+    overwatchGetFlow: (params: { id: string }) => ipcRenderer.invoke('overwatch:get-flow', params),
     // Scroll attachment handlers
     attachCardScroll: (params: { cardId: string; scrollCardId: string; label?: string; includeInSummarization?: boolean; includeInKeyTerms?: boolean; includeInWikiUpdate?: boolean }) =>
         ipcRenderer.invoke('attach-card-scroll', params),
@@ -94,6 +106,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     p2pAppend: (data: { name: string; data: string }) => ipcRenderer.invoke('p2p-append', data),
     p2pRead: (name: string, options?: any) => ipcRenderer.invoke('p2p-read', name, options),
     p2pGetLength: (name: string) => ipcRenderer.invoke('p2p-get-length', name),
+    p2pSyncCoreByKey: (payload: { name: string; keyHex: string }) => ipcRenderer.invoke('p2p-sync-core-by-key', payload),
+    p2pStopSyncCore: (payload: { name: string }) => ipcRenderer.invoke('p2p-stop-sync-core', payload),
+    p2pCoreStatus: (payload: { name: string }) => ipcRenderer.invoke('p2p-core-status', payload),
+    p2pSyncCardCoresFromIndex: (payload: { indexCoreName?: string; maxCores?: number }) => ipcRenderer.invoke('p2p-sync-card-cores-from-index', payload),
 
     // Nexus (Phase 2)
     nexusGetSettings: () => ipcRenderer.invoke('nexus:get-settings'),
@@ -114,6 +130,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveProfileImage: (params: any) => ipcRenderer.invoke('save-profile-image', params),
     getSystemStats: () => ipcRenderer.invoke('get-system-stats'),
     getDiagnosticsSnapshot: () => ipcRenderer.invoke('diagnostics:get-snapshot'),
+    hapaMasterSnapshot: () => ipcRenderer.invoke('hapa-master:snapshot'),
+    hapaMasterSpawnSubApp: (payload: { id: string; test?: boolean }) => ipcRenderer.invoke('hapa-master:spawn-sub-app', payload),
+    hapaMasterOpenUrl: (payload: { id?: string; url?: string }) => ipcRenderer.invoke('hapa-master:open-url', payload),
+    hapaMasterControlNode: (payload: { id: string; action: 'start' | 'stop' | 'restart' }) =>
+        ipcRenderer.invoke('hapa-master:control-node', payload),
+    atlasGetStats: () => ipcRenderer.invoke('atlas:get-stats'),
+    atlasSearch: (payload: any) => ipcRenderer.invoke('atlas:search', payload),
+    atlasHeal: (payload: any) => ipcRenderer.invoke('atlas:heal', payload),
+    atlasGetOrphans: (payload: any) => ipcRenderer.invoke('atlas:get-orphans', payload),
+    atlasQuery: (payload: any) => ipcRenderer.invoke('atlas:query', payload),
+    atlasAppendContextAttribute: (payload: any) => ipcRenderer.invoke('atlas:append-context-attribute', payload),
+    atlasGetContextAttributes: (payload: any) => ipcRenderer.invoke('atlas:get-context-attributes', payload),
+    atlasUpsertAssetAnalysis: (payload: any) => ipcRenderer.invoke('atlas:upsert-asset-analysis', payload),
+    atlasGetAssetAnalysis: (payload: any) => ipcRenderer.invoke('atlas:get-asset-analysis', payload),
+    atlasGetAnalysisQueue: (payload: any) => ipcRenderer.invoke('atlas:get-analysis-queue', payload),
+    atlasAnalyzeAssets: (payload: any) => ipcRenderer.invoke('atlas:analyze-assets', payload),
     // Video generation with Veo models
     // Supports: text-to-video, image-to-video (start frame), interpolation (start+end frame)
     generateVideoWithGemini: (data: {
@@ -149,12 +181,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
             text?: string;
             tags?: string[];
             messageContent?: string;
+            image?: string;
+            mimeType?: string;
         };
         seriesContext?: {
             imageNumber: number;
             previousPrompt?: string;
             previousImagePath?: string;
         };
+        provider?: 'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media';
     }) => ipcRenderer.invoke('generate-image-for-card', data),
 
     // Create looping video from an image
@@ -165,6 +200,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         originalPrompt: string;
         cardName: string;
         imageOrder: number;
+        provider?: 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
     }) => ipcRenderer.invoke('create-loop-video-for-image', data),
 
     // Listen for loop video generation progress
@@ -191,6 +227,110 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pipelineGetFailedCount: () => ipcRenderer.invoke('pipeline:get-failed-count'),
     // Recovery for orphaned cards
     pipelineRecoverCards: () => ipcRenderer.invoke('pipeline:recover-cards'),
+    cardIngestQueueStatus: () => ipcRenderer.invoke('card-ingest-queue:status'),
+    cardIngestQueuePreviewRecovery: (payload?: { reason?: string; prefix?: string }) =>
+        ipcRenderer.invoke('card-ingest-queue:preview-recovery', payload || {}),
+    cardIngestQueueStart: () => ipcRenderer.invoke('card-ingest-queue:start'),
+    cardIngestQueueStop: () => ipcRenderer.invoke('card-ingest-queue:stop'),
+    cardIngestQueueDrain: () => ipcRenderer.invoke('card-ingest-queue:drain'),
+    cardImageQueueStatus: () => ipcRenderer.invoke('card-image-queue:status'),
+    cardImageQueueStart: (payload?: {
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+        provider?: 'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media';
+        allowFallback?: boolean;
+    }) => ipcRenderer.invoke('card-image-queue:start', payload || {}),
+    cardImageQueueStop: () => ipcRenderer.invoke('card-image-queue:stop'),
+    cardImageQueueDrain: (payload?: {
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+        provider?: 'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media';
+        allowFallback?: boolean;
+    }) => ipcRenderer.invoke('card-image-queue:drain', payload || {}),
+    cardImageQueueEnqueueMissing: (payload: {
+        targetImagesPerCard?: number;
+        provider?: 'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media';
+        allowFallback?: boolean;
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+        reason?: string;
+        cardIds?: string[];
+    }) => ipcRenderer.invoke('card-image-queue:enqueue-missing', payload),
+    onCardImageQueueStatus: (listener: (payload: any) => void) => {
+        const wrapped = (_event: any, payload: any) => listener(payload);
+        ipcRenderer.on('card-image-queue:status', wrapped);
+        return () => ipcRenderer.removeListener('card-image-queue:status', wrapped);
+    },
+    cardLoopQueueStatus: () => ipcRenderer.invoke('card-loop-queue:status'),
+    cardLoopQueueStart: (payload?: {
+        keepAlive?: boolean;
+	        autoScan?: boolean;
+	        scanIntervalMs?: number;
+	        provider?: 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
+	        paidBlastProviders?: Array<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1'>;
+	        providerCaps?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        providerConcurrency?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        allowFallback?: boolean;
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+    }) => ipcRenderer.invoke('card-loop-queue:start', payload || {}),
+    cardLoopQueueStop: () => ipcRenderer.invoke('card-loop-queue:stop'),
+	    cardLoopQueueDrain: (payload?: {
+	        provider?: 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
+	        paidBlastProviders?: Array<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1'>;
+	        providerCaps?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        providerConcurrency?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        allowFallback?: boolean;
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+    }) => ipcRenderer.invoke('card-loop-queue:drain', payload || {}),
+	    cardLoopQueueEnqueueMissing: (payload: {
+	        provider?: 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
+	        paidBlastProviders?: Array<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1'>;
+	        providerCaps?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        providerConcurrency?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        allowFallback?: boolean;
+        reason?: string;
+        cardIds?: string[];
+        maxAttempts?: number;
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+    }) => ipcRenderer.invoke('card-loop-queue:enqueue-missing', payload),
+    cardLoopQueueAdd: (payload: {
+        cardId: string;
+        coreName?: string;
+        parentCardId?: string;
+        imageId?: string;
+	        imagePath: string;
+	        provider?: 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
+	        paidBlastProviders?: Array<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1'>;
+	        providerCaps?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        providerConcurrency?: Partial<Record<'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1', number>>;
+	        allowFallback?: boolean;
+        paidBlast?: boolean;
+        maxQueue?: boolean;
+        maxConcurrency?: number;
+        maxAttempts?: number;
+        reason?: string;
+        cardName?: string;
+        originalPrompt?: string;
+    }) => ipcRenderer.invoke('card-loop-queue:add', payload),
+    cardLoopQueueUpdate: (payload: { taskId: string; patch: any }) =>
+        ipcRenderer.invoke('card-loop-queue:update', payload),
+    cardLoopQueueDelete: (payload: { taskId: string; reason?: string }) =>
+        ipcRenderer.invoke('card-loop-queue:delete', payload),
+    cardLoopQueueTelemetry: () => ipcRenderer.invoke('card-loop-queue:telemetry'),
+    onCardLoopQueueStatus: (listener: (payload: any) => void) => {
+        const wrapped = (_event: any, payload: any) => listener(payload);
+        ipcRenderer.on('card-loop-queue:status', wrapped);
+        return () => ipcRenderer.removeListener('card-loop-queue:status', wrapped);
+    },
     // Repair Hell Week card parents
     repairHellWeekParents: () => ipcRenderer.invoke('repair-hell-week-parents'),
 
@@ -231,6 +371,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('export-all-media'),
     cardDelete: (params: { cardId: string; deleteAssets?: boolean }) =>
         ipcRenderer.invoke('card:delete', params),
+    cardRatesLedger: (params?: { limit?: number; cardIds?: string[]; includeRecords?: boolean }) =>
+        ipcRenderer.invoke('card-rates:ledger', params || {}),
+    cardRatesSummary: (params?: { limit?: number; cardIds?: string[] }) =>
+        ipcRenderer.invoke('card-rates:summary', params || {}),
+    cardRatesAttachMissing: (params?: { limit?: number; dryRun?: boolean }) =>
+        ipcRenderer.invoke('card-rates:attach-missing', params || {}),
     savePrototype: (data: { title: string; content: string }) =>
         ipcRenderer.invoke('save-prototype', data),
 });

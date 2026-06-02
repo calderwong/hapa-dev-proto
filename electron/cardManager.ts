@@ -1,9 +1,9 @@
 /**
  * Card Manager Module
- * 
+ *
  * Implements the Card-Centric Architecture where each card is a self-contained
  * entity with its own hypercore ledger, state machine, and quest system.
- * 
+ *
  * Card States:
  * - BLOB: Initial state, raw text chunk created
  * - SORTED: Thor has processed the blob into card data
@@ -102,21 +102,21 @@ export interface HellWeekCard {
   // Identity
   cardId: string;
   hypercoreKey?: string;
-  
+
   // Lineage
   parentArtifact: ParentArtifact;
   leoContext?: LeoContext;
   runId: string;
-  
+
   // State
   state: CardState;
-  
+
   // Content (evolves)
   blob: CardBlob;
   cardData?: CardData;
   truthAnalysis?: CardTruthAnalysis;
   mediaPrompts?: CardMediaPrompts;
-  
+
   // Provenance
   provenance: {
     leo?: ModelProvenance;
@@ -124,13 +124,13 @@ export interface HellWeekCard {
     imageGen?: ModelProvenance;
     videoGen?: ModelProvenance;
   };
-  
+
   // Quests
   quests: CardQuest[];
-  
+
   // History
   evolutions: CardEvolution[];
-  
+
   // Timestamps
   createdAt: string;
   updatedAt: string;
@@ -150,7 +150,7 @@ export interface ImageQueueItem {
   completedAt?: string;
 }
 
-export type ImageQueueCallback = (cardId: string, success: boolean, imagePath?: string, error?: string) => void;
+export type ImageQueueCallback = (cardId: string, readyToProcess: boolean, imagePath?: string, error?: string) => void | Promise<void>;
 
 // ============================================================================
 // Card Manager Class
@@ -159,14 +159,14 @@ export type ImageQueueCallback = (cardId: string, success: boolean, imagePath?: 
 class CardManager {
   private cards: Map<string, HellWeekCard> = new Map();
   private runCards: Map<string, string[]> = new Map(); // runId -> cardIds
-  
+
   // Image Queue System
   private imageQueue: ImageQueueItem[] = [];
   private activeImageJobs: number = 0;
-  private maxConcurrentImages: number = 3;
+  private maxConcurrentImages: number = 1;
   private imageQueueCallback: ImageQueueCallback | null = null;
   private imageQueueRunning: boolean = false;
-  
+
   /**
    * Generate a unique card ID
    */
@@ -193,7 +193,7 @@ class CardManager {
   ): Promise<HellWeekCard> {
     const cardId = this.generateCardId();
     const now = new Date().toISOString();
-    
+
     const card: HellWeekCard = {
       cardId,
       parentArtifact,
@@ -228,7 +228,7 @@ class CardManager {
 
     // Store in memory
     this.cards.set(cardId, card);
-    
+
     // Track by run
     if (!this.runCards.has(runId)) {
       this.runCards.set(runId, []);
@@ -356,6 +356,58 @@ class CardManager {
   }
 
   /**
+   * Update card after loop video generation (illustrated -> animated)
+   */
+  async updateCardWithVideo(
+    cardId: string,
+    videoPath: string,
+    videoProvenance: ModelProvenance
+  ): Promise<HellWeekCard> {
+    const card = this.cards.get(cardId);
+    if (!card) {
+      throw new Error(`Card ${cardId} not found`);
+    }
+
+    const now = new Date().toISOString();
+    const previousState = card.state;
+
+    if (card.mediaPrompts) {
+      card.mediaPrompts.generated_video_local = videoPath;
+    }
+    card.provenance.videoGen = videoProvenance;
+    card.state = 'animated';
+    card.updatedAt = now;
+
+    let videoQuest = card.quests.find(q => q.questType === 'video-gen');
+    if (!videoQuest) {
+      videoQuest = {
+        questId: this.generateQuestId(),
+        questType: 'video-gen',
+        status: 'pending',
+        priority: 3,
+        createdAt: now,
+        updatedAt: now,
+      };
+      card.quests.push(videoQuest);
+    }
+    videoQuest.status = 'completed';
+    videoQuest.completedAt = now;
+    videoQuest.updatedAt = now;
+
+    card.evolutions.push({
+      fromState: previousState,
+      toState: 'animated',
+      timestamp: now,
+      trigger: 'Loop video generation complete',
+      provenance: videoProvenance,
+    });
+
+    await this.persistCard(card);
+
+    return card;
+  }
+
+  /**
    * Mark card as committed (final state)
    */
   async commitCard(cardId: string): Promise<HellWeekCard> {
@@ -378,8 +430,8 @@ class CardManager {
     }
 
     // Record evolution - get previous state before we changed it
-    const previousState = card.evolutions.length > 0 
-      ? card.evolutions[card.evolutions.length - 1].toState 
+    const previousState = card.evolutions.length > 0
+      ? card.evolutions[card.evolutions.length - 1].toState
       : 'sorted';
     card.evolutions.push({
       fromState: previousState,
@@ -399,12 +451,12 @@ class CardManager {
    */
   private async persistCard(card: HellWeekCard): Promise<void> {
     const coreName = `hell-week-card-${card.cardId}`;
-    
+
     try {
       // Create or get the core
       const coreInfo = await createCore(coreName);
       card.hypercoreKey = coreInfo.key;
-      
+
       // Append the current card state
       await appendToCore(coreName, JSON.stringify({
         type: 'card-state',
@@ -437,7 +489,7 @@ class CardManager {
    */
   getPendingQuests(): Array<{ card: HellWeekCard; quest: CardQuest }> {
     const pending: Array<{ card: HellWeekCard; quest: CardQuest }> = [];
-    
+
     for (const card of this.cards.values()) {
       for (const quest of card.quests) {
         if (quest.status === 'pending') {
@@ -445,10 +497,10 @@ class CardManager {
         }
       }
     }
-    
+
     // Sort by priority
     pending.sort((a, b) => a.quest.priority - b.quest.priority);
-    
+
     return pending;
   }
 
@@ -456,8 +508,8 @@ class CardManager {
    * Get cards that need image generation
    */
   getCardsNeedingImages(): HellWeekCard[] {
-    return Array.from(this.cards.values()).filter(card => 
-      card.state === 'sorted' && 
+    return Array.from(this.cards.values()).filter(card =>
+      card.state === 'sorted' &&
       card.quests.some(q => q.questType === 'image-gen' && q.status === 'pending')
     );
   }
@@ -531,14 +583,14 @@ class CardManager {
       animated: 0,
       committed: 0,
     };
-    
+
     let pendingQuests = 0;
-    
+
     for (const card of cards) {
       byState[card.state]++;
       pendingQuests += card.quests.filter(q => q.status === 'pending').length;
     }
-    
+
     return {
       total: cards.length,
       byState,
@@ -603,7 +655,7 @@ class CardManager {
   private async processImageQueue(): Promise<void> {
     if (this.imageQueueRunning) return;
     this.imageQueueRunning = true;
-    
+
     console.log(`[CardManager] Starting image queue processor (max concurrent: ${this.maxConcurrentImages})`);
 
     while (this.imageQueue.some(item => item.status === 'pending')) {
@@ -619,9 +671,15 @@ class CardManager {
         console.log(`[CardManager] Starting image job for ${nextItem.cardId} (active: ${this.activeImageJobs}/${this.maxConcurrentImages})`);
 
         // Fire and forget - don't await here to allow parallel processing
-        this.processImageItem(nextItem).finally(() => {
-          this.activeImageJobs--;
-        });
+        void this.processImageItem(nextItem)
+          .catch((err: any) => {
+            const msg = err?.message || String(err);
+            console.error(`[CardManager] Unhandled error in image job for ${nextItem.cardId}:`, msg);
+            this.completeImageGeneration(nextItem.cardId, false, undefined, msg);
+          })
+          .finally(() => {
+            this.activeImageJobs--;
+          });
       }
 
       // Wait a bit before checking again
@@ -643,21 +701,18 @@ class CardManager {
       if (this.imageQueueCallback) {
         // Signal that we're ready to generate this image
         // The pipeline will handle the actual API call
-        this.imageQueueCallback(item.cardId, true);
+        await Promise.resolve(this.imageQueueCallback(item.cardId, true));
+        if (item.status === 'processing') {
+          this.completeImageGeneration(item.cardId, false, undefined, 'Image processor returned without completing job');
+        }
       } else {
         console.warn(`[CardManager] No image queue callback set - cannot process ${item.cardId}`);
-        item.status = 'failed';
-        item.error = 'No image processor configured';
+        this.completeImageGeneration(item.cardId, false, undefined, 'No image processor configured');
       }
     } catch (error: any) {
-      console.error(`[CardManager] Error processing image for ${item.cardId}:`, error.message);
-      item.status = 'failed';
-      item.error = error.message;
-      item.completedAt = new Date().toISOString();
-      
-      if (this.imageQueueCallback) {
-        this.imageQueueCallback(item.cardId, false, undefined, error.message);
-      }
+      const msg = error?.message || String(error);
+      console.error(`[CardManager] Error processing image for ${item.cardId}:`, msg);
+      this.completeImageGeneration(item.cardId, false, undefined, msg);
     }
   }
 
@@ -671,7 +726,18 @@ class CardManager {
       item.status = success ? 'completed' : 'failed';
       item.completedAt = new Date().toISOString();
       if (error) item.error = error;
-      console.log(`[CardManager] Image generation ${success ? 'completed' : 'failed'} for ${cardId}`);
+
+      const pending = this.imageQueue.filter(i => i.status === 'pending').length;
+      const processing = this.imageQueue.filter(i => i.status === 'processing').length;
+      const completed = this.imageQueue.filter(i => i.status === 'completed').length;
+      const failed = this.imageQueue.filter(i => i.status === 'failed').length;
+      const errPreview = error ? String(error).slice(0, 180) : '';
+
+      console.log(
+        `[CardManager] Image generation ${success ? 'completed' : 'failed'} for ${cardId}` +
+          ` (queue: pending=${pending}, processing=${processing}, completed=${completed}, failed=${failed}, active=${this.activeImageJobs}/${this.maxConcurrentImages})` +
+          (errPreview ? ` error="${errPreview}"` : '')
+      );
     }
   }
 

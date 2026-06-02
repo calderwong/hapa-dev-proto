@@ -28,8 +28,8 @@ const PageContainer: React.FC<PageContainerProps> = ({
                     <h1 className="text-lg font-medium tracking-wide text-white">{title}</h1>
                 </div>
             )}
-            <div className={`flex-1 overflow-y-auto ${noPadding ? '' : 'p-6 md:p-8'}`}>
-                <div className={`max-w-6xl mx-auto h-full ${noPadding ? '' : 'w-full'}`}>
+            <div className={`flex-1 ${noPadding ? 'overflow-hidden' : 'overflow-y-auto p-6 md:p-8'}`}>
+                <div className={noPadding ? 'h-full w-full max-w-none' : 'max-w-6xl mx-auto h-full w-full'}>
                     {children}
                 </div>
             </div>

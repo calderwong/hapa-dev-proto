@@ -1,7 +1,7 @@
 <!-- HAPA-CONNECTIVITY-DOC:BEGIN -->
 # Hapa Connectivity
 
-Generated: 2026-06-01T01:03:18.083Z
+Generated: 2026-06-02T06:25:00.747Z
 
 This file is a publication-safe cross-link for humans and AIs. It describes how this repo fits into the Hapa system without embedding private local paths, secrets, heavy assets, DB payloads, or generated media.
 
@@ -55,24 +55,29 @@ This repo is a user-facing Hapa app surface that should link back to the shared 
 
 ## Publication Boundary
 
-- Publication strategy: `prepublish_secret_filename_review_required`
-- Publication wave: `blocked`
-- Current assembly gate: `git_submodule_after_remote_review`
+- Publication strategy: `source_package_with_history_hold`
+- Publication wave: `held_until_remote_history_decision`
+- Current assembly gate: `clean_import_or_reviewed_remote_history`
 
 Source code, docs, schemas, and tiny fixtures are Git candidates after preflight. Runtime DBs, WAL/SHM files, local tokens, generated media, model weights, logs, app bundles, and vault exports stay out of public Git and should be represented by pointer manifests or rebuild instructions.
 
 ## Open Gates
 
-- Resolve publication hold before public assembly or push.
+- Resolve the old public remote/history decision before public assembly or push.
 - Use clean import, approved history rewrite, private archive, or local-only policy for old history.
-- Review 1191 dirty working-tree entries before pinning.
+- Keep generated renderer output, card ledgers, media, DBs, and runtime stores in the companion vault lane.
+- Prove the source archive after every boundary change.
 
 ## Safe Next Commands
 
 - `git status --short`
+- `npm test`
+- `npm run typecheck`
+- `python3 -m compileall nodes/hapa-avatar-3d-node nodes/hapa-lore-node nodes/hapa-telemetry-node`
+- `git diff --check`
+- `gitleaks protect --staged --redact --exit-code 1`
 - `Review the publication hold decision matrix before public release.`
-- `Use a clean import or approved history strategy before creating a public remote.`
-- `Commit only intentional docs/source changes after reviewing the dirty worktree.`
+- `Use a clean import or approved history strategy before publishing this remote.`
 - `Run gitleaks/history scan before public release.`
 - `Do not move repos, create remotes, push, purge, copy heavy assets, or rewrite history without the matching approval gate.`
 
@@ -83,6 +88,7 @@ Run the fastest local checks that exist for this repo before publication or asse
 ```bash
 git status --short
 npm test
+npm run typecheck
 ```
 
 <!-- HAPA-CONNECTIVITY-DOC:END -->

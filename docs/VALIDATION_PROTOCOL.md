@@ -6,6 +6,16 @@
 
 **Never assume. Validate from the primary source.**
 
+## Sequential Pass Selection
+
+Before significant work, name the Hapa pass you are running:
+
+- **For The Throat**: use when a deadline, smoke test, or validation slice needs the fastest acceptable answer. Still leave source links, UI/API/CLI intent, dependency notes, and next-pass gaps.
+- **Every Which Way**: use when time or compute allows alternatives. Compare local/open-source and remote/paid lanes, test hypotheses, and record kept/rejected decisions.
+- **With Flair**: use when the structure is proven enough to teach. Convert the result into docs, Protocol Cards, demos, lore, skills, or other reusable Hapa memory.
+
+See `docs/HAPA_SEQUENTIAL_PASS_PROTOCOL.md` and the canonical wiki protocol at `$HAPA_WIKI_ROOT/Operations/Hapa Sequential Pass Protocol.md`.
+
 When working with APIs, libraries, design systems, or any external dependency:
 
 1. **Go to the creator's official documentation** - not what Google says about it, not Stack Overflow, not npm descriptions that summarize it

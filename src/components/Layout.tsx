@@ -7,6 +7,36 @@ import { DragCanvas } from './DragCanvas';
 import { useDragCanvas } from '../contexts/DragCanvasContext';
 import { createFlyingCardClone } from '../hooks/useAnime';
 import { useNavigationHistory } from '../contexts/NavigationHistoryContext';
+import { UiModeSwitcher } from '../gravity/UiModeSwitcher';
+import { MODE_CONFIG, animationSpeedToMs } from '../gravity/uiModes';
+import { useUiModeStore } from '../gravity/useUiModeStore';
+
+// Ensure icon path is set
+if (typeof window !== 'undefined') {
+    (window as any).RUX_ICONS_PATH = '/icons/';
+
+    // Force Astro components to reinitialize if needed
+    const forceIconLoad = () => {
+        const icons = document.querySelectorAll('rux-icon');
+        icons.forEach((icon: any) => {
+            if (icon.icon && !icon.svg) {
+                const currentIcon = icon.icon;
+                icon.setAttribute('icon', '');
+                requestAnimationFrame(() => {
+                    icon.setAttribute('icon', currentIcon);
+                });
+            }
+        });
+    };
+
+    // Run once on load and again after a delay
+    if (document.readyState === 'complete') {
+        forceIconLoad();
+    } else {
+        window.addEventListener('load', forceIconLoad);
+    }
+    setTimeout(forceIconLoad, 500);
+}
 
 interface NavItemConfig {
     path: string;
@@ -16,6 +46,9 @@ interface NavItemConfig {
 
 const NAV_ITEMS: NavItemConfig[] = [
     { path: '/', label: 'Chat', icon: 'chat' },
+    { path: '/master', label: 'Master', icon: 'dashboard' },
+    { path: '/atlas', label: 'Atlas', icon: 'storage' },
+    { path: '/hapa-card-quest', label: 'Card Quest', icon: 'videogame-asset' },
     { path: '/prototypes', label: 'Prototypes', icon: 'build' },
     { path: '/forge', label: "Hapa's Forge", icon: 'whatshot' },
     { path: '/thors-hamma', label: "Thor's Hamma", icon: 'satellite' },
@@ -25,6 +58,7 @@ const NAV_ITEMS: NavItemConfig[] = [
 
     { path: '/wiki', label: 'Wiki', icon: 'library-books' },
     { path: '/mermaid', label: 'Diagrams', icon: 'timeline' },
+    { path: '/node-flows', label: 'Node Flows', icon: 'device-hub' },
     { path: '/archives', label: 'Archives', icon: 'archive' },
     { path: '/local-llama', label: 'Local Llama', icon: 'memory' },
     { path: '/local-vision', label: 'Local Vision', icon: 'visibility' },
@@ -105,6 +139,13 @@ import {
 
 const Layout: React.FC = () => {
     const location = useLocation();
+    const uiMode = useUiModeStore((s) => s.mode);
+    const setUiMode = useUiModeStore((s) => s.setMode);
+    const setUiModeForRoute = useUiModeStore((s) => s.setModeForRoute);
+    const uiModeState = MODE_CONFIG[uiMode];
+    const uiAnimMs = animationSpeedToMs(uiModeState.animationSpeed);
+    const navigationLocked = uiMode === 'forge' && uiModeState.panelLocking === 'full';
+
     const navHistory = useNavigationHistory();
     const wormholeActivity = useWormholeActivity();
     const [isMuted, setIsMuted] = React.useState(getMuteState());
@@ -118,8 +159,27 @@ const Layout: React.FC = () => {
         : 'WH:IDLE';
 
     const hasOverlayItems = overlayItems.length > 0;
-    const showLocationTargets = true;
+    const showLocationTargets = !navigationLocked;
     const hasShootableSelected = !!selectedItemId || overlayItems.length === 1;
+    const nonEssentialOpacity = navigationLocked ? 0.45 : uiModeState.panelOpacity;
+
+    React.useEffect(() => {
+        setUiModeForRoute(location.pathname);
+    }, [location.pathname, setUiModeForRoute]);
+
+    React.useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            const target = event.target as HTMLElement | null;
+            const tag = target?.tagName ? String(target.tagName).toLowerCase() : '';
+            const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || !!target?.isContentEditable;
+            if (isTyping) return;
+            setUiMode('browse');
+        };
+
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [setUiMode]);
 
     const toFileUrl = React.useCallback((p?: string) => {
         if (!p) return null;
@@ -472,11 +532,34 @@ const Layout: React.FC = () => {
         };
     }, []);
 
+    const shellStyle = React.useMemo(
+        () => ({
+            '--hapa-panel-opacity': String(uiModeState.panelOpacity),
+            '--hapa-bg-blur-px': String(uiModeState.backgroundBlurPx),
+            '--hapa-anim-ms': `${uiAnimMs}ms`,
+            '--hapa-input-density': uiModeState.inputDensity,
+            '--hapa-data-density': uiModeState.dataDensity,
+            '--hapa-panel-locking': uiModeState.panelLocking,
+        }),
+        [uiAnimMs, uiModeState],
+    );
+
     return (
-        <div className="flex h-screen bg-gray-900 text-white font-sans overflow-hidden">
+        <div
+            className="flex h-screen bg-gray-900 text-white font-sans overflow-hidden"
+            data-ui-mode={uiMode}
+            style={shellStyle}
+        >
             <DragCanvas />
             {/* Sidebar */}
-            <aside className="w-64 bg-gray-800 border-r border-gray-700 flex flex-col">
+            <aside
+                className="w-64 bg-gray-800 border-r border-gray-700 flex flex-col transition-opacity"
+                style={{
+                    opacity: nonEssentialOpacity,
+                    pointerEvents: navigationLocked ? 'none' : 'auto',
+                    transitionDuration: 'var(--hapa-anim-ms)',
+                }}
+            >
                 <div className="relative p-6 border-b border-gray-700 overflow-hidden group bg-gray-900/50">
                     {/* Background decorative elements */}
                     <div className="absolute top-0 left-0 w-full h-0.5 bg-gradient-to-r from-astro-primary to-purple-500"></div>
@@ -526,6 +609,7 @@ const Layout: React.FC = () => {
                             onAttachToLocation={handleAttachToLocation}
                             onShootSelectedToLocation={shootSelectedToLocation}
                             hasShootableSelected={hasShootableSelected}
+                            navigationLocked={navigationLocked}
                         />
                     ))}
                 </nav>
@@ -537,159 +621,202 @@ const Layout: React.FC = () => {
 
             {/* Main content area */}
             <main className="flex-1 overflow-hidden flex flex-col min-w-0 bg-gray-900">
-                <rux-global-status-bar appname="Hapa AI" className="border-b border-gray-800/50">
-                    <div className="flex items-center w-full gap-4 px-4">
-                        {/* Pet Portal - mini pet habitat */}
-                        <div className="flex-shrink-0">
-                            <PetPortal />
+        <rux-global-status-bar appname="Hapa AI" className="border-b border-gray-800/50">
+            <div className="flex items-center w-full gap-4 px-4">
+                {/* Pet Portal - mini pet habitat */}
+                <div
+                    className="flex-shrink-0 transition-opacity"
+                    style={{
+                        opacity: navigationLocked ? nonEssentialOpacity : 1,
+                        pointerEvents: navigationLocked ? 'none' : 'auto',
+                        transitionDuration: 'var(--hapa-anim-ms)',
+                    }}
+                >
+                    <PetPortal />
+                </div>
+
+                <button
+                    onClick={() => {
+                        // Respect panelLocking when in forge mode
+                        if (navigationLocked) {
+                            console.log('Navigation locked in forge mode');
+                            return;
+                        }
+                        navHistory.goBack();
+                    }}
+                    disabled={!navHistory.canGoBack || navigationLocked}
+                    className={`group flex items-center gap-2 px-3 py-1.5 rounded-md font-mono text-[10px] uppercase tracking-widest transition-all ${
+                        navHistory.canGoBack && !navigationLocked
+                            ? 'text-cyan-300 border border-cyan-500/30 bg-gray-900/70 hover:bg-gray-800 hover:border-cyan-400/50 hover:shadow-[0_0_10px_rgba(34,211,238,0.3)]'
+                            : 'text-gray-700 border border-gray-800 bg-gray-900/30 cursor-not-allowed'
+                    }`}
+                    title={
+                        navigationLocked
+                            ? 'Navigation locked in forge mode'
+                            : navHistory.canGoBack ? 'Back (Alt+←)' : 'Back'
+                    }
+                >
+                    <rux-icon icon="chevron-left" size="extra-small" className={navHistory.canGoBack && !navigationLocked ? 'text-cyan-300' : 'text-gray-700'}></rux-icon>
+                    BACK
+                </button>
+
+                {navigationLocked && (
+                    <button
+                        onClick={() => {
+                            setUiMode('browse');
+                            navHistory.goBackOr('/cards');
+                        }}
+                        className="group flex items-center gap-2 px-3 py-1.5 rounded-md font-mono text-[10px] uppercase tracking-widest transition-all text-amber-200 border border-amber-500/30 bg-gray-900/70 hover:bg-gray-800 hover:border-amber-400/50 hover:shadow-[0_0_10px_rgba(251,191,36,0.25)]"
+                        title="Exit Forge"
+                    >
+                        <rux-icon icon="exit-to-app" size="extra-small" className="text-amber-200"></rux-icon>
+                        EXIT FORGE
+                    </button>
+                )}
+
+                {/* The Hand - Card Dock (next to Pet) */}
+                <div
+                    className="flex-shrink-0 transition-opacity"
+                    style={{
+                        opacity: navigationLocked ? nonEssentialOpacity : 1,
+                        pointerEvents: navigationLocked ? 'none' : 'auto',
+                        transitionDuration: 'var(--hapa-anim-ms)',
+                    }}
+                >
+                    <CardHand />
+                </div>
+
+                {/* Spacer */}
+                <div className="flex-1 flex items-center justify-center">
+                    <UiModeSwitcher compact />
+                </div>
+
+                {/* System Metrics */}
+                <div className="hidden md:flex items-center gap-4 text-[10px] font-mono text-gray-400">
+                    <div className="flex items-center gap-1.5" title="Network Status">
+                        <span className="w-1.5 h-1.5 rounded-full bg-gray-600"></span>
+                        <span className="tracking-wider">NET:UNKNOWN</span>
+                    </div>
+                    <div className="flex items-center gap-1.5" title="Wormhole Activity">
+                        <span
+                            className={`w-1.5 h-1.5 rounded-full ${wormholeBusy
+                                ? 'bg-emerald-400 animate-pulse shadow-[0_0_4px_rgba(16,185,129,0.7)]'
+                                : 'bg-gray-600'
+                                }`}
+                        ></span>
+                        <span className="tracking-wider">{wormholeLabel}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5" title="System Status">
+                        <span className="w-1.5 h-1.5 rounded-full bg-gray-600"></span>
+                        <span className="tracking-wider">SYS:UNKNOWN</span>
+                    </div>
+                    <div className="flex items-center gap-1.5" title="Memory Usage">
+                        <rux-icon icon="memory" size="extra-small" className="text-gray-500"></rux-icon>
+                        <span className="tracking-wider">MEM:—</span>
+                    </div>
+                    <button
+                        onClick={handleMuteToggle}
+                        className="flex items-center gap-1.5 hover:text-white transition-colors"
+                        title={isMuted ? "Unmute Audio" : "Mute Audio"}
+                    >
+                        <rux-icon
+                            key={isMuted ? 'mute' : 'vol'}
+                            icon={isMuted ? "volume-mute" : "volume-up"}
+                            size="extra-small"
+                            className={`transition-colors ${isMuted ? 'text-gray-600' : 'text-astro-primary'}`}
+                        ></rux-icon>
+                    </button>
+                    <button
+                        onClick={() => window.electronAPI?.toggleDevTools()}
+                        className="flex items-center gap-1.5 hover:text-white transition-colors"
+                        title="Toggle Developer Tools"
+                    >
+                        <rux-icon icon="bug-report" size="extra-small" className="text-gray-500 hover:text-astro-primary"></rux-icon>
+                    </button>
+                </div>
+
+                <SystemClock />
+
+                <div className="flex items-center gap-3 border-l border-gray-700 pl-4">
+                    {/* right-side controls placeholder */}
+                </div>
+            </div>
+        </rux-global-status-bar>
+
+        <div className="flex-1 relative overflow-auto pb-32">
+            <Outlet />
+        </div>
+
+        <div ref={bottomDockRef} className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[60] pointer-events-none">
+            <div
+                className={`relative group ${navigationLocked ? 'pointer-events-none' : 'pointer-events-auto'} transition-opacity`}
+                style={{
+                    opacity: navigationLocked ? nonEssentialOpacity : 1,
+                    transitionDuration: 'var(--hapa-anim-ms)',
+                }}
+            >
+                <div className="absolute -inset-4 pointer-events-none">
+                    <div className="absolute inset-0 bg-cyan-500/10 blur-2xl opacity-35 group-hover:opacity-55 transition-opacity duration-500" />
+                    <div className="absolute inset-0 bg-gradient-to-r from-transparent via-cyan-400/15 to-transparent opacity-70 animate-pulse" />
+                </div>
+
+                <div className="relative rounded-2xl border border-cyan-500/20 bg-gradient-to-b from-gray-950/70 to-gray-950/45 shadow-[0_0_26px_rgba(34,211,238,0.12)] backdrop-blur-md overflow-hidden">
+                    <div className="absolute inset-0 pointer-events-none">
+                        <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent" />
+                        <div className="absolute inset-0 bg-gradient-to-b from-cyan-500/6 via-transparent to-transparent" />
+                        <div className="absolute -left-10 -top-10 w-40 h-40 bg-cyan-500/10 rounded-full blur-3xl opacity-40 group-hover:opacity-60 transition-opacity duration-700" />
+                        <div className="absolute -right-10 -bottom-10 w-40 h-40 bg-purple-500/10 rounded-full blur-3xl opacity-35 group-hover:opacity-55 transition-opacity duration-700" />
+                    </div>
+
+                    <div className="relative flex items-center gap-2 px-3 py-2">
+                        <div className="flex items-center gap-1.5 rounded-xl border border-gray-800/70 bg-gray-900/20 px-1.5 py-1">
+                            {NAV_ITEMS.slice(0, 7).map((item) => {
+                                const active = location.pathname === item.path;
+                                return (
+                                    <Link
+                                        key={`dock:${item.path}`}
+                                        to={item.path}
+                                        onClick={(e) => {
+                                            if (!navigationLocked) return;
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                        }}
+                                        aria-disabled={navigationLocked}
+                                        tabIndex={navigationLocked ? -1 : undefined}
+                                        title={
+                                            navigationLocked
+                                                ? (active ? `${item.label} (active)` : 'Navigation locked in forge mode')
+                                                : (active ? `${item.label} (active)` : item.label)
+                                        }
+                                        className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-all ${
+                                            active
+                                                ? 'border-cyan-300/60 bg-cyan-500/10 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.18)]'
+                                                : navigationLocked
+                                                    ? 'border-gray-800/70 bg-gray-950/20 text-gray-700 cursor-not-allowed'
+                                                    : 'border-gray-800/70 bg-gray-950/20 text-gray-300 hover:bg-gray-800/50 hover:border-cyan-500/20'
+                                        }`}
+                                    >
+                                        <rux-icon icon={item.icon} size="extra-small" className={active ? 'text-cyan-200' : navigationLocked ? 'text-gray-700' : 'text-gray-400'}></rux-icon>
+                                    </Link>
+                                );
+                            })}
                         </div>
+
+                        <div className="w-px h-9 bg-gray-800/80 mx-1" />
 
                         <button
-                            onClick={() => navHistory.goBack()}
-                            disabled={!navHistory.canGoBack}
-                            className={`flex items-center gap-2 px-3 py-1.5 rounded-md border text-[10px] font-mono transition-all ${
-                                navHistory.canGoBack
-                                    ? 'border-cyan-500/30 bg-cyan-900/20 text-cyan-200 hover:border-cyan-400/50 hover:bg-cyan-900/30'
-                                    : 'border-gray-800 bg-gray-900/30 text-gray-600 cursor-not-allowed'
-                            }`}
-                            title={navHistory.canGoBack ? 'Back (Alt+←)' : 'Back'}
+                            type="button"
+                            onClick={triggerHope}
+                            title="Send it hope — spark the horizon"
+                            className="relative overflow-hidden flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/10 text-cyan-100 shadow-[0_0_22px_rgba(34,211,238,0.18)] hover:bg-cyan-500/15 hover:border-cyan-300/55 transition-all"
                         >
-                            <rux-icon icon="chevron-left" size="extra-small" className={navHistory.canGoBack ? 'text-cyan-300' : 'text-gray-700'}></rux-icon>
-                            BACK
+                            Hope
+                            <span className="absolute inset-0 neon-breathe opacity-25"></span>
                         </button>
-
-                        {/* The Hand - Card Dock (next to Pet) */}
-                        <div className="flex-shrink-0">
-                            <CardHand />
-                        </div>
-
-                        {/* Spacer */}
-                        <div className="flex-1" />
-
-                        {/* System Metrics */}
-                        <div className="hidden md:flex items-center gap-4 text-[10px] font-mono text-gray-400">
-                            <div className="flex items-center gap-1.5" title="Network Status">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shadow-[0_0_4px_rgba(16,185,129,0.5)]"></span>
-                                <span className="tracking-wider">NET:ONLINE</span>
-                            </div>
-                            <div className="flex items-center gap-1.5" title="Wormhole Activity">
-                                <span
-                                    className={`w-1.5 h-1.5 rounded-full ${wormholeBusy
-                                        ? 'bg-emerald-400 animate-pulse shadow-[0_0_4px_rgba(16,185,129,0.7)]'
-                                        : 'bg-gray-600'
-                                        }`}
-                                ></span>
-                                <span className="tracking-wider">{wormholeLabel}</span>
-                            </div>
-                            <div className="flex items-center gap-1.5" title="System Status">
-                                <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shadow-[0_0_4px_rgba(59,130,246,0.5)]"></span>
-                                <span className="tracking-wider">SYS:NOMINAL</span>
-                            </div>
-                            <div className="flex items-center gap-1.5" title="Memory Usage">
-                                <rux-icon icon="memory" size="extra-small" className="text-gray-500"></rux-icon>
-                                <span className="tracking-wider">MEM:32%</span>
-                            </div>
-                            <button
-                                onClick={handleMuteToggle}
-                                className="flex items-center gap-1.5 hover:text-white transition-colors"
-                                title={isMuted ? "Unmute Audio" : "Mute Audio"}
-                            >
-                                <rux-icon
-                                    key={isMuted ? 'mute' : 'vol'}
-                                    icon={isMuted ? "volume-mute" : "volume-up"}
-                                    size="extra-small"
-                                    className={`transition-colors ${isMuted ? 'text-gray-600' : 'text-astro-primary'}`}
-                                ></rux-icon>
-                            </button>
-                            <button
-                                onClick={() => window.electronAPI?.toggleDevTools()}
-                                className="flex items-center gap-1.5 hover:text-white transition-colors"
-                                title="Toggle Developer Tools"
-                            >
-                                <rux-icon icon="bug-report" size="extra-small" className="text-gray-500 hover:text-astro-primary"></rux-icon>
-                            </button>
-                        </div>
-
-                        <SystemClock />
-
-                        <div className="flex items-center gap-3 border-l border-gray-700 pl-4">
-                            {/* right-side controls placeholder */}
-                        </div>
-                    </div>
-                </rux-global-status-bar>
-
-                <div className="flex-1 relative overflow-auto pb-32">
-                    <Outlet />
-                </div>
-
-                <div ref={bottomDockRef} className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[60] pointer-events-none">
-                    <div className="relative group pointer-events-auto">
-                        <div className="absolute -inset-4 pointer-events-none">
-                            <div className="absolute inset-0 bg-cyan-500/10 blur-2xl opacity-35 group-hover:opacity-55 transition-opacity duration-500" />
-                            <div className="absolute inset-0 bg-gradient-to-r from-transparent via-cyan-400/15 to-transparent opacity-70 animate-pulse" />
-                        </div>
-
-                        <div className="relative rounded-2xl border border-cyan-500/20 bg-gradient-to-b from-gray-950/70 to-gray-950/45 shadow-[0_0_26px_rgba(34,211,238,0.12)] backdrop-blur-md overflow-hidden">
-                            <div className="absolute inset-0 pointer-events-none">
-                                <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent" />
-                                <div className="absolute inset-0 bg-gradient-to-b from-cyan-500/6 via-transparent to-transparent" />
-                                <div className="absolute -left-10 -top-10 w-40 h-40 bg-cyan-500/10 rounded-full blur-3xl opacity-40 group-hover:opacity-60 transition-opacity duration-700" />
-                                <div className="absolute -right-10 -bottom-10 w-40 h-40 bg-purple-500/10 rounded-full blur-3xl opacity-35 group-hover:opacity-55 transition-opacity duration-700" />
-                            </div>
-
-                            <div className="relative flex items-center gap-2 px-3 py-2">
-                                <div className="flex items-center gap-1.5 rounded-xl border border-gray-800/70 bg-gray-900/20 px-1.5 py-1">
-                                    {NAV_ITEMS.slice(0, 7).map((item) => {
-                                        const active = location.pathname === item.path;
-                                        return (
-                                            <Link
-                                                key={`dock:${item.path}`}
-                                                to={item.path}
-                                                title={active ? `${item.label} (active)` : item.label}
-                                                className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-all ${
-                                                    active
-                                                        ? 'border-cyan-300/60 bg-cyan-500/10 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.18)]'
-                                                        : 'border-gray-800/70 bg-gray-950/20 text-gray-300 hover:bg-gray-800/50 hover:border-cyan-500/20'
-                                                }`}
-                                            >
-                                                <rux-icon icon={item.icon} size="extra-small" className={active ? 'text-cyan-200' : 'text-gray-400'}></rux-icon>
-                                            </Link>
-                                        );
-                                    })}
-                                </div>
-
-                                <div className="w-px h-9 bg-gray-800/80 mx-1" />
-
-                                <button
-                                    type="button"
-                                    onClick={triggerHope}
-                                    title="Send it hope — spark the horizon"
-                                    className="relative overflow-hidden flex items-center gap-2 px-3 py-2 rounded-xl border border-cyan-400/35 bg-cyan-500/10 text-cyan-100 shadow-[0_0_22px_rgba(34,211,238,0.18)] hover:bg-cyan-500/15 hover:border-cyan-300/55 transition-all"
-                                >
-                                    <div className="absolute inset-0 pointer-events-none">
-                                        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-cyan-300/10 to-transparent" />
-                                    </div>
-
-                                    {hopeBurstKey ? (
-                                        <div key={hopeBurstKey} className="absolute inset-0 pointer-events-none">
-                                            <div className="absolute left-1/2 top-1/2 w-10 h-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-400/20 blur-md animate-ping" />
-                                            <div className="absolute left-1/2 top-1/2 w-16 h-16 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-300/30 animate-ping" />
-                                            <div className="absolute -left-2 top-1/2 -translate-y-1/2 rotate-6 opacity-70">
-                                                <rux-icon icon="offline-bolt" size="extra-small" className="text-cyan-200"></rux-icon>
-                                            </div>
-                                            <div className="absolute -right-2 top-1/2 -translate-y-1/2 -rotate-6 opacity-70">
-                                                <rux-icon icon="offline-bolt" size="extra-small" className="text-cyan-200"></rux-icon>
-                                            </div>
-                                        </div>
-                                    ) : null}
-
-                                    <rux-icon icon="flash-auto" size="extra-small" className="text-cyan-200"></rux-icon>
-                                    <span className="text-[10px] font-bold uppercase tracking-[0.22em]">Send Hope</span>
-                                </button>
-                            </div>
-                        </div>
                     </div>
                 </div>
+            </div>
+        </div>
             </main>
         </div>
     );
@@ -707,6 +834,7 @@ interface SidebarNavItemProps {
     onAttachToLocation: (to: string, item: any) => void;
     onShootSelectedToLocation: (to: string, targetRect: DOMRect) => boolean;
     hasShootableSelected: boolean;
+    navigationLocked?: boolean;
 }
 
 const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
@@ -721,7 +849,26 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
     onAttachToLocation,
     onShootSelectedToLocation,
     hasShootableSelected,
+    navigationLocked,
 }) => {
+    // Force icon refresh on mount
+    React.useEffect(() => {
+        // Small delay to ensure Astro components are ready
+        const timer = setTimeout(() => {
+            const iconElements = document.querySelectorAll('rux-icon');
+            iconElements.forEach((el: any) => {
+                if (el.icon && !el.svg) {
+                    // Force icon to re-fetch by setting icon attribute again
+                    const currentIcon = el.icon;
+                    el.icon = '';
+                    requestAnimationFrame(() => {
+                        el.icon = currentIcon;
+                    });
+                }
+            });
+        }, 100);
+        return () => clearTimeout(timer);
+    }, []);
     const isExperimental = to === '/prototypes';
     const experimentalClass = isExperimental
         ? (active
@@ -740,9 +887,11 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
 
     React.useEffect(() => {
         const el = containerRef.current;
-        if (!el) return;
-
         const id = `menu-location:${to}`;
+        if (!el || navigationLocked || !showLocationTargets) {
+            unregisterSnapZone(id);
+            return;
+        }
 
         const update = () => {
             const rect = el.getBoundingClientRect();
@@ -771,7 +920,7 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
             navEl?.removeEventListener('scroll', onScroll as any);
             unregisterSnapZone(id);
         };
-    }, [onAttachToLocation, registerSnapZone, to, unregisterSnapZone]);
+    }, [navigationLocked, onAttachToLocation, registerSnapZone, showLocationTargets, to, unregisterSnapZone]);
 
     return (
         <div
@@ -780,7 +929,15 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
         >
             <Link
                 to={to}
-                className="flex items-center gap-3 min-w-0 flex-1"
+                onClick={(e) => {
+                    if (!navigationLocked) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                }}
+                aria-disabled={!!navigationLocked}
+                tabIndex={navigationLocked ? -1 : undefined}
+                title={navigationLocked ? 'Navigation locked in forge mode' : undefined}
+                className={`flex items-center gap-3 min-w-0 flex-1 ${navigationLocked ? 'cursor-not-allowed opacity-70' : ''}`}
             >
                 <div
                     className={`${active
@@ -797,21 +954,23 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
                 <button
                     ref={padRef}
                     type="button"
+                    disabled={!!navigationLocked}
                     onClick={(e) => {
                         if (!padRef.current) return;
+                        if (navigationLocked) return;
                         if (!hasShootableSelected) return;
                         e.preventDefault();
                         e.stopPropagation();
                         const rect = padRef.current.getBoundingClientRect();
                         onShootSelectedToLocation(to, rect);
                     }}
-                    title={hasShootableSelected ? 'Shoot selected card here' : 'Drop a card here'}
+                    title={navigationLocked ? 'Navigation locked in forge mode' : (hasShootableSelected ? 'Shoot selected card here' : 'Drop a card here')}
                     className={`relative w-16 h-11 rounded-md border overflow-hidden transition-all duration-200 ${stackCount > 0
                         ? 'border-red-400/70 shadow-[0_0_18px_rgba(239,68,68,0.35)] bg-red-950/20'
                         : showLocationTargets
                             ? 'border-red-900/40 bg-gray-900/30 opacity-75 group-hover:opacity-95'
                             : 'border-gray-700/40 bg-gray-900/20 opacity-35 group-hover:opacity-60'
-                        } ${hasShootableSelected ? 'ring-1 ring-cyan-300/40 shadow-[0_0_16px_rgba(34,211,238,0.18)]' : ''}`}
+                        } ${hasShootableSelected ? 'ring-1 ring-cyan-300/40 shadow-[0_0_16px_rgba(34,211,238,0.18)]' : ''} ${navigationLocked ? 'cursor-not-allowed opacity-30' : ''}`}
                 >
                     {stackCount > 1 && (
                         <div className="absolute inset-0 pointer-events-none">

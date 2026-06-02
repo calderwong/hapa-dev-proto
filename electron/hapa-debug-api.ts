@@ -40,6 +40,54 @@ const sendJson = (res: http.ServerResponse, status: number, payload: any) => {
   res.end(body);
 };
 
+const readRequestBody = (req: http.IncomingMessage, maxBytes: number): Promise<string> =>
+  new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+
+    const onData = (chunk: any) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > maxBytes) {
+        cleanup();
+        try {
+          req.destroy();
+        } catch {
+        }
+        reject(new Error('payload_too_large'));
+        return;
+      }
+      chunks.push(buf);
+    };
+
+    const onEnd = () => {
+      cleanup();
+      resolve(Buffer.concat(chunks).toString('utf-8'));
+    };
+
+    const onError = (err: any) => {
+      cleanup();
+      reject(err);
+    };
+
+    const onAborted = () => {
+      cleanup();
+      reject(new Error('aborted'));
+    };
+
+    function cleanup() {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+    }
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+  });
+
 const withTimeout = async <T,>(promise: Promise<T>, ms: number): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -187,7 +235,7 @@ const runDomQuery = async (win: BrowserWindow | null, selector: string) => {
             const scrollableCandidates = items.filter((it) => it && it.scrollable && typeof it.area === 'number');
             const chosen =
               scrollableCandidates.length > 0
-                ? scrollableCandidates.reduce((best, it) => (it.area! > (best.area ?? -1) ? it : best), scrollableCandidates[0])
+                ? scrollableCandidates.reduce((best, it) => (it.area > (best.area ?? -1) ? it : best), scrollableCandidates[0])
                 : null;
             const chooseCandidateIndex =
               chosen && typeof chosen.index === 'number' && Number.isFinite(chosen.index) ? chosen.index : null;
@@ -248,7 +296,9 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const method = (req.method || 'GET').toUpperCase();
 
-    if (method !== 'GET') {
+    const isInvokePost = method === 'POST' && url.pathname === '/v1/ipc/invoke';
+
+    if (method !== 'GET' && !isInvokePost) {
       sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
       return;
     }
@@ -272,6 +322,28 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
         pid: process.pid,
         platform: process.platform,
         versions: process.versions,
+      });
+      return;
+    }
+
+    if (url.pathname === '/capabilities' || url.pathname === '/v1/capabilities') {
+      sendJson(res, 200, {
+        ok: true,
+        api_version: 'v1',
+        service: 'hapa-debug-api',
+        time: new Date().toISOString(),
+        auth: { type: 'bearer' },
+        capabilities: {
+          renderer: true,
+          ipc: true,
+          ipcInvoke: {
+            path: '/v1/ipc/invoke',
+            method: 'POST',
+            denyPrefixes: ['on'],
+            maxBodyBytes: 262144,
+            maxArgs: 8,
+          },
+        },
       });
       return;
     }
@@ -651,6 +723,105 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
       return;
     }
 
+    if (url.pathname === '/v1/ipc/invoke') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        return;
+      }
+
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        sendJson(res, 400, { ok: false, error: 'content_type_required' });
+        return;
+      }
+
+      const maxBodyBytes = 256 * 1024;
+      let payload: any;
+      try {
+        const rawBody = await withTimeout(readRequestBody(req, maxBodyBytes), 5000);
+        payload = rawBody && rawBody.trim().length > 0 ? JSON.parse(rawBody) : null;
+      } catch (err: any) {
+        const msg = String(err && err.message ? err.message : err);
+        if (msg === 'payload_too_large') {
+          sendJson(res, 413, { ok: false, error: 'payload_too_large' });
+          return;
+        }
+        if (msg === 'timeout') {
+          sendJson(res, 408, { ok: false, error: 'timeout' });
+          return;
+        }
+        sendJson(res, 400, { ok: false, error: 'invalid_json', message: msg });
+        return;
+      }
+
+      const requestedMethod = typeof payload?.method === 'string' ? payload.method.trim() : '';
+      if (!requestedMethod) {
+        sendJson(res, 400, { ok: false, error: 'method_required' });
+        return;
+      }
+      if (requestedMethod.length > 200) {
+        sendJson(res, 400, { ok: false, error: 'method_too_long' });
+        return;
+      }
+      if (!/^[a-zA-Z0-9_]+$/.test(requestedMethod)) {
+        sendJson(res, 400, { ok: false, error: 'method_invalid' });
+        return;
+      }
+      if (requestedMethod.startsWith('on')) {
+        sendJson(res, 400, { ok: false, error: 'method_not_allowed' });
+        return;
+      }
+
+      const maxArgs = 8;
+      let args: any[] = [];
+      if (Array.isArray(payload?.args)) {
+        args = payload.args;
+      } else if (payload && Object.prototype.hasOwnProperty.call(payload, 'args')) {
+        args = [payload.args];
+      } else if (payload && Object.prototype.hasOwnProperty.call(payload, 'params')) {
+        args = [payload.params];
+      } else if (payload && Object.prototype.hasOwnProperty.call(payload, 'payload')) {
+        args = [payload.payload];
+      } else if (payload && Object.prototype.hasOwnProperty.call(payload, 'arg')) {
+        args = [payload.arg];
+      }
+
+      if (args.length > maxArgs) {
+        sendJson(res, 400, { ok: false, error: 'args_too_many', maxArgs });
+        return;
+      }
+
+      const timeoutRaw = payload?.timeoutMs;
+      const timeoutMs =
+        typeof timeoutRaw === 'number' && Number.isFinite(timeoutRaw) && timeoutRaw > 0
+          ? Math.min(Math.max(Math.floor(timeoutRaw), 250), 120000)
+          : 30000;
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          const method = ${JSON.stringify(requestedMethod)};
+          const args = ${JSON.stringify(args)};
+          try {
+            if (!api || typeof api !== 'object') return { ok: false, method, error: 'electron_api_unavailable' };
+            if (!Object.prototype.hasOwnProperty.call(api, method)) return { ok: false, method, error: 'method_not_found' };
+            const fn = api[method];
+            if (typeof fn !== 'function') return { ok: false, method, error: 'method_not_function' };
+            const startedAt = Date.now();
+            const res = await fn(...args);
+            return { ok: true, method, durationMs: Date.now() - startedAt, result: res };
+          } catch (err) {
+            return { ok: false, method, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        timeoutMs,
+      );
+
+      sendJson(res, 200, { ok: true, ipcInvoke: result });
+      return;
+    }
+
     if (url.pathname === '/v1/ipc/p2p-get-length') {
       const coreName = String(url.searchParams.get('coreName') || url.searchParams.get('name') || '').trim();
       if (!coreName) {
@@ -678,6 +849,142 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
         2500,
       );
       sendJson(res, 200, { ok: true, p2pGetLength: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/p2p-sync-core-by-key') {
+      const name = String(url.searchParams.get('name') || '').trim();
+      const keyHex = String(url.searchParams.get('keyHex') || url.searchParams.get('key') || '').trim();
+      if (!name) {
+        sendJson(res, 200, { ok: true, result: null, error: 'name_required' });
+        return;
+      }
+      if (!keyHex) {
+        sendJson(res, 200, { ok: true, result: null, error: 'keyHex_required' });
+        return;
+      }
+      if (name.length > 200) {
+        sendJson(res, 200, { ok: true, result: null, error: 'name_too_long' });
+        return;
+      }
+      if (keyHex.length > 200) {
+        sendJson(res, 200, { ok: true, result: null, error: 'keyHex_too_long' });
+        return;
+      }
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.p2pSyncCoreByKey !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          try {
+            const res = await api.p2pSyncCoreByKey({ name: ${JSON.stringify(name)}, keyHex: ${JSON.stringify(keyHex)} });
+            return { ok: true, name: ${JSON.stringify(name)}, res };
+          } catch (err) {
+            return { ok: false, name: ${JSON.stringify(name)}, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        5000,
+      );
+      sendJson(res, 200, { ok: true, p2pSyncCoreByKey: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/p2p-stop-sync-core') {
+      const name = String(url.searchParams.get('name') || '').trim();
+      if (!name) {
+        sendJson(res, 200, { ok: true, result: null, error: 'name_required' });
+        return;
+      }
+      if (name.length > 200) {
+        sendJson(res, 200, { ok: true, result: null, error: 'name_too_long' });
+        return;
+      }
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.p2pStopSyncCore !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          try {
+            const res = await api.p2pStopSyncCore({ name: ${JSON.stringify(name)} });
+            return { ok: true, name: ${JSON.stringify(name)}, res };
+          } catch (err) {
+            return { ok: false, name: ${JSON.stringify(name)}, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        3000,
+      );
+      sendJson(res, 200, { ok: true, p2pStopSyncCore: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/p2p-core-status') {
+      const name = String(url.searchParams.get('name') || '').trim();
+      if (!name) {
+        sendJson(res, 200, { ok: true, result: null, error: 'name_required' });
+        return;
+      }
+      if (name.length > 200) {
+        sendJson(res, 200, { ok: true, result: null, error: 'name_too_long' });
+        return;
+      }
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.p2pCoreStatus !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          try {
+            const res = await api.p2pCoreStatus({ name: ${JSON.stringify(name)} });
+            return { ok: true, name: ${JSON.stringify(name)}, res };
+          } catch (err) {
+            return { ok: false, name: ${JSON.stringify(name)}, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        3000,
+      );
+      sendJson(res, 200, { ok: true, p2pCoreStatus: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/p2p-sync-card-cores-from-index') {
+      const indexCoreName = String(url.searchParams.get('indexCoreName') || 'card-library').trim();
+      const maxCoresRaw = url.searchParams.get('maxCores');
+      if (!indexCoreName) {
+        sendJson(res, 200, { ok: true, result: null, error: 'indexCoreName_required' });
+        return;
+      }
+      if (indexCoreName.length > 200) {
+        sendJson(res, 200, { ok: true, result: null, error: 'indexCoreName_too_long' });
+        return;
+      }
+
+      let maxCores: number | undefined = undefined;
+      if (typeof maxCoresRaw === 'string' && maxCoresRaw.trim().length > 0) {
+        const parsed = Number.parseInt(maxCoresRaw, 10);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          sendJson(res, 200, { ok: true, result: null, error: 'maxCores_invalid' });
+          return;
+        }
+        maxCores = Math.min(parsed, 5000);
+      }
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.p2pSyncCardCoresFromIndex !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          try {
+            const res = await api.p2pSyncCardCoresFromIndex({ indexCoreName: ${JSON.stringify(indexCoreName)}, maxCores: ${typeof maxCores === 'number' ? maxCores : 'undefined'} });
+            return { ok: true, indexCoreName: ${JSON.stringify(indexCoreName)}, res };
+          } catch (err) {
+            return { ok: false, indexCoreName: ${JSON.stringify(indexCoreName)}, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        15000,
+      );
+      sendJson(res, 200, { ok: true, p2pSyncCardCoresFromIndex: result });
       return;
     }
 
@@ -813,6 +1120,47 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
         4000,
       );
       sendJson(res, 200, { ok: true, nexusIndexPage: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/card-rates-summary' || url.pathname === '/v1/ipc/card-rates-ledger') {
+      const limitRaw = url.searchParams.get('limit');
+      const includeRecords = url.pathname === '/v1/ipc/card-rates-ledger';
+      const limitParsed = typeof limitRaw === 'string' && limitRaw.trim().length > 0 ? Number.parseInt(limitRaw, 10) : null;
+      const limit =
+        typeof limitParsed === 'number' && Number.isFinite(limitParsed) && limitParsed > 0
+          ? Math.min(limitParsed, 5000)
+          : undefined;
+
+      const cardIds = String(url.searchParams.get('cardIds') || url.searchParams.get('cardId') || '')
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .slice(0, 5000);
+
+      const payload: any = {};
+      if (typeof limit === 'number') payload.limit = limit;
+      if (cardIds.length > 0) payload.cardIds = cardIds;
+      if (includeRecords) payload.includeRecords = true;
+
+      const methodName = includeRecords ? 'cardRatesLedger' : 'cardRatesSummary';
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          const methodName = ${JSON.stringify(methodName)};
+          if (!api || typeof api[methodName] !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          const payload = ${JSON.stringify(payload)};
+          try {
+            const res = await api[methodName](payload);
+            return { ok: true, payload, res };
+          } catch (err) {
+            return { ok: false, payload, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        10000,
+      );
+      sendJson(res, 200, includeRecords ? { ok: true, cardRatesLedger: result } : { ok: true, cardRatesSummary: result });
       return;
     }
 

@@ -71,9 +71,9 @@ From repo root:
 
 Cross-agent handoffs (Overwatch pass):
 
-- `/Users/calderwong/Desktop/.Overwatch/ecosystem/TASK_INBOX.md`
+- `$HAPA_OVERWATCH_ROOT/ecosystem/TASK_INBOX.md`
 
 Blueprint + check-ins:
 
-- `/Users/calderwong/Desktop/.Overwatch/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_PROTO.md`
-- `/Users/calderwong/Desktop/.Overwatch/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_IMPLEMENTED.md`
+- `$HAPA_OVERWATCH_ROOT/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_PROTO.md`
+- `$HAPA_OVERWATCH_ROOT/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_IMPLEMENTED.md`

@@ -48,8 +48,43 @@ cLLM-snapshots/
 temp/
 Snapshot-state/
 docs/.mind/.blue/
+data/card-rates/
+data/hapa-asset-viewer/
+data/hapa-skills-app/
+data/hapa-wiki-growth-cards/
+data/**/*.jsonl
+artifacts/
+nodes/hapa-avatar-3d-node/artifacts/
+undefined/
 
 # OS
 Thumbs.db
 .DS_Store
 node_modules
+# Hapa GitHub safety: local secrets, credentials, dependencies, generated sidecars
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.node_token
+.auth_token
+.api_token
+*.pem
+*.key
+*.p8
+*.p12
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*credentials.json
+*secrets.json
+build/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm

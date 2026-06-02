@@ -5,12 +5,12 @@
 - **Working on:** Ensure Overwatch has context + seed comms surfaces so other agents can coordinate.
 - **Claim:** Docs + comms only (no hot-file edits beyond creating `.mind/Comms/*`).
 - **Changes made:**
-  - Added Overwatch check-in: `/Users/calderwong/Desktop/.Overwatch/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_IMPLEMENTED.md`
+  - Added Overwatch check-in: `$HAPA_OVERWATCH_ROOT/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_IMPLEMENTED.md`
   - Added repo comms protocol: `.mind/Comms/PROTOCOL.md`
 
 ## Current repo reality (high signal)
 
-- **Repo:** `/Users/calderwong/Desktop/hapa-open-tasks-node`
+- **Repo:** `$HAPA_OPEN_TASKS_NODE_ROOT`
 - **Default bind:** `127.0.0.1:8733` (env `HAPA_OPEN_TASKS_PORT`, allow `0` for ephemeral in tests)
 - **Auth model:**
   - Public: `/health` + read endpoints

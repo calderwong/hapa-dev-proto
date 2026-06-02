@@ -1,15 +1,71 @@
-import { writeFileSync } from 'node:fs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-const baseUrl = process.env.HAPA_DEBUG_API_BASE_URL || 'http://127.0.0.1:46830';
-const token = process.env.HAPA_DEBUG_API_TOKEN;
+const APP_NAME = process.env.HAPA_APP_NAME || 'hapa-ag';
+
+function getDefaultUserDataDir() {
+  const home = os.homedir();
+  if (!home) return null;
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', APP_NAME);
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    return path.join(appData, APP_NAME);
+  }
+  const xdg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  return path.join(xdg, APP_NAME);
+}
+
+function tryLoadAuthFromFile(filePath) {
+  if (!filePath) return null;
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    const baseUrl = typeof parsed?.baseUrl === 'string' ? parsed.baseUrl.trim() : '';
+    const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+    if (!baseUrl || !token) return null;
+    return { baseUrl, token, filePath };
+  } catch {
+    return null;
+  }
+}
+
+const authFileCandidates = [];
+if (process.env.HAPA_DEBUG_API_AUTH_FILE) {
+  authFileCandidates.push(process.env.HAPA_DEBUG_API_AUTH_FILE);
+}
+const defaultUserDataDir = getDefaultUserDataDir();
+if (defaultUserDataDir) {
+  authFileCandidates.push(path.join(defaultUserDataDir, 'hapa-debug-api.json'));
+}
+
+let baseUrl = process.env.HAPA_DEBUG_API_BASE_URL;
+let token = process.env.HAPA_DEBUG_API_TOKEN;
+
+if (!baseUrl || !token) {
+  for (const candidate of authFileCandidates) {
+    const found = tryLoadAuthFromFile(candidate);
+    if (!found) continue;
+    if (!baseUrl) baseUrl = found.baseUrl;
+    if (!token) token = found.token;
+    break;
+  }
+}
+
+baseUrl = baseUrl || 'http://127.0.0.1:46830';
 
 if (!token) {
-  console.error('Missing env var: HAPA_DEBUG_API_TOKEN');
-  console.error('Example:');
-  console.error('  $env:HAPA_DEBUG_API_BASE_URL="http://127.0.0.1:46830"');
-  console.error('  $env:HAPA_DEBUG_API_TOKEN="local-dev"');
+  console.error('Missing Debug API token.');
+  console.error('Provide HAPA_DEBUG_API_TOKEN or ensure the app wrote hapa-debug-api.json.');
+  console.error('Auth file candidates:');
+  for (const p of authFileCandidates) console.error(`  - ${p}`);
   process.exit(1);
 }
+
+const { writeFileSync } = fs;
 
 const authHeaders = {
   Authorization: `Bearer ${token}`,
@@ -108,13 +164,92 @@ function toInt(value, fallback) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function deriveDropped({ cardsCount, indexCursor, indexTotalLength } = {}) {
-  const cc = typeof cardsCount === 'number' ? cardsCount : null;
-  const cur = typeof indexCursor === 'number' ? indexCursor : null;
-  const total = typeof indexTotalLength === 'number' ? indexTotalLength : null;
+function getUiCardsCount(ui) {
+  return typeof ui?.cardsCount === 'number' ? ui.cardsCount : null;
+}
+
+function getUiCursor(ui) {
+  if (ui?.mode === 'pagination') {
+    return typeof ui?.pageCursor === 'number' ? ui.pageCursor : null;
+  }
+  return typeof ui?.indexCursor === 'number' ? ui.indexCursor : null;
+}
+
+function getUiCurrentCount(ui) {
+  if (ui?.mode === 'pagination') {
+    return typeof ui?.pageCurrentCount === 'number' ? ui.pageCurrentCount : getUiCardsCount(ui);
+  }
+  return getUiCardsCount(ui);
+}
+
+function getUiVisibleThrough(ui) {
+  if (ui?.mode === 'pagination') {
+    const cursor = getUiCursor(ui);
+    const currentCount = getUiCurrentCount(ui);
+    return typeof cursor === 'number' && typeof currentCount === 'number' ? cursor + currentCount : null;
+  }
+  return getUiCardsCount(ui);
+}
+
+function getUiHasMore(ui) {
+  if (ui?.mode === 'pagination') {
+    return typeof ui?.pageHasMore === 'boolean' ? ui.pageHasMore : null;
+  }
+  return typeof ui?.indexHasMore === 'boolean' ? ui.indexHasMore : null;
+}
+
+function getUiTotalLength(ui) {
+  if (ui?.mode === 'pagination') {
+    return typeof ui?.pageTotalLength === 'number' ? ui.pageTotalLength : null;
+  }
+  return typeof ui?.indexTotalLength === 'number' ? ui.indexTotalLength : null;
+}
+
+function hasReachedEndOfList(ui) {
+  const hasMore = getUiHasMore(ui);
+  const total = getUiTotalLength(ui);
+  const visibleThrough = getUiVisibleThrough(ui);
+  return hasMore === false && typeof total === 'number' && typeof visibleThrough === 'number' && visibleThrough >= total;
+}
+
+function summarizeUi(ui) {
+  if (!ui) return null;
+  return pick(ui, [
+    'active',
+    'mode',
+    'cardsCount',
+    'indexCursor',
+    'indexHasMore',
+    'indexTotalLength',
+    'isFetchingMore',
+    'requestMoreAttempts',
+    'pageCursor',
+    'pageSize',
+    'pageTotalLength',
+    'pageCurrentCount',
+    'pageHasMore',
+    'pageNextCursor',
+    'pageNumber',
+    'pageCount',
+    'pageShowingA',
+    'pageShowingB',
+    'pageCurrentHasMore',
+    'prefetchNextReady',
+    'prefetchNextCursor',
+    'lastInitialIndexPage',
+    'lastRequestMoreResponse',
+    'lastRequestMoreAttempt',
+  ]);
+}
+
+function deriveDropped(ui = {}) {
+  const cc = getUiCardsCount(ui);
+  const cur = getUiCursor(ui);
+  const visibleThrough = getUiVisibleThrough(ui);
+  const total = getUiTotalLength(ui);
   return {
-    byTotalLength: typeof total === 'number' && typeof cc === 'number' ? total - cc : null,
-    byCursor: typeof cur === 'number' && typeof cc === 'number' ? cur - cc : null,
+    byTotalLength: typeof total === 'number' && typeof visibleThrough === 'number' ? total - visibleThrough : null,
+    byCursor: ui?.mode === 'pagination' ? null : typeof cur === 'number' && typeof cc === 'number' ? cur - cc : null,
   };
 }
 
@@ -146,6 +281,7 @@ function getUiCardLibrary(rendererState) {
 
   return pick(card, [
     'active',
+    'mode',
     'mountedAt',
     'updatedAt',
     'cardsCount',
@@ -153,6 +289,19 @@ function getUiCardLibrary(rendererState) {
     'indexHasMore',
     'indexTotalLength',
     'isFetchingMore',
+    'prefetchNextReady',
+    'prefetchNextCursor',
+    'pageCursor',
+    'pageSize',
+    'pageTotalLength',
+    'pageCurrentCount',
+    'pageHasMore',
+    'pageNextCursor',
+    'pageNumber',
+    'pageCount',
+    'pageShowingA',
+    'pageShowingB',
+    'pageCurrentHasMore',
     'lastInitialIndexPage',
     'lastRequestMoreResponse',
     'lastRequestMoreAttempt',
@@ -160,11 +309,13 @@ function getUiCardLibrary(rendererState) {
   ]);
 }
 
-async function scrollVirtualGrid({ to, top, delta } = {}) {
+async function scrollVirtualGrid({ mode, to, top, delta, deltaY } = {}) {
   const params = new URLSearchParams();
+  if (mode) params.set('mode', String(mode));
   if (to) params.set('to', String(to));
   if (typeof top === 'number' && Number.isFinite(top)) params.set('top', String(Math.round(top)));
   if (typeof delta === 'number' && Number.isFinite(delta)) params.set('delta', String(Math.round(delta)));
+  if (typeof deltaY === 'number' && Number.isFinite(deltaY)) params.set('deltaY', String(deltaY));
   try {
     const res = await getJson(`/v1/renderer/scroll-virtual-grid?${params.toString()}`);
     return res && res.scrollVirtualGrid ? res.scrollVirtualGrid : null;
@@ -198,6 +349,28 @@ async function captureTruthPacket(label) {
     diagnostics: getDiagnosticsCardLibrary(snapshot),
     ui: getUiCardLibrary(renderer),
   };
+}
+
+async function waitForUiProgress(beforeRaw, beforeUi, { timeoutMs = 1500 } = {}) {
+  const beforeProgress = getUiVisibleThrough(beforeUi);
+  const beforeCursor = getUiCursor(beforeUi);
+  const beforeScrollTop = beforeRaw?.renderer?.virtualGridScroller?.scrollTop ?? null;
+
+  return poll(
+    async () => {
+      const raw = await getJson('/v1/renderer/state');
+      const ui = getUiCardLibrary(raw);
+      const progress = getUiVisibleThrough(ui);
+      const cursor = getUiCursor(ui);
+      const scrollTop = raw?.renderer?.virtualGridScroller?.scrollTop ?? null;
+      const progressed =
+        (typeof beforeProgress === 'number' && typeof progress === 'number' && progress > beforeProgress) ||
+        (typeof beforeCursor === 'number' && typeof cursor === 'number' && cursor > beforeCursor) ||
+        (typeof beforeScrollTop === 'number' && typeof scrollTop === 'number' && beforeScrollTop !== scrollTop && scrollTop === 0);
+      return progressed ? raw : null;
+    },
+    { timeoutMs, intervalMs: 150 },
+  );
 }
 
 async function main() {
@@ -258,15 +431,18 @@ async function main() {
   }
 
   let activeUi = getUiCardLibrary(activeState);
-  const activeCardsCount = typeof activeUi?.cardsCount === 'number' ? activeUi.cardsCount : null;
-  const activeTotal = typeof activeUi?.indexTotalLength === 'number' ? activeUi.indexTotalLength : null;
-  const dropped = deriveDropped({
-    cardsCount: activeCardsCount,
-    indexCursor: activeUi?.indexCursor,
-    indexTotalLength: activeTotal,
-  });
+  const activeCardsCount = getUiCardsCount(activeUi);
+  const activeCursor = getUiCursor(activeUi);
+  const activeVisibleThrough = getUiVisibleThrough(activeUi);
+  const activeTotal = getUiTotalLength(activeUi);
+  const dropped = deriveDropped(activeUi);
 
-  if (requireFreshStart && typeof activeCardsCount === 'number' && activeCardsCount > maxStartCardsCount) {
+  if (
+    requireFreshStart &&
+    ((typeof activeCardsCount === 'number' && activeCardsCount > maxStartCardsCount) ||
+      (typeof activeCursor === 'number' && activeCursor > 0) ||
+      (typeof activeVisibleThrough === 'number' && activeVisibleThrough > maxStartCardsCount))
+  ) {
     console.log('[reset] stale cardLibrary state; attempting soft reset');
     await getJson('/v1/renderer/navigate?path=/library');
     await sleep(400);
@@ -275,10 +451,17 @@ async function main() {
     const freshState = await poll(
       async () => {
         const s = await getJson('/v1/renderer/state');
-        const card = s?.renderer?.debugState?.cardLibrary;
-        const cc = card && typeof card.cardsCount === 'number' ? card.cardsCount : null;
-        if (!card || !card.active) return null;
-        if (typeof cc === 'number' && cc <= maxStartCardsCount) return s;
+        const ui = getUiCardLibrary(s);
+        const cc = getUiCardsCount(ui);
+        const cursor = getUiCursor(ui);
+        const visibleThrough = getUiVisibleThrough(ui);
+        if (!ui || !ui.active) return null;
+        const looksFresh =
+          typeof cc === 'number' &&
+          cc <= maxStartCardsCount &&
+          (typeof cursor !== 'number' || cursor === 0) &&
+          (typeof visibleThrough !== 'number' || visibleThrough <= maxStartCardsCount);
+        if (looksFresh) return s;
         return null;
       },
       { timeoutMs: 45000, intervalMs: 600 },
@@ -286,7 +469,7 @@ async function main() {
 
     if (!freshState) {
       const state = await getJson('/v1/renderer/state');
-      console.error('[FAIL] unable to reach fresh /cards state (cardsCount <= maxStartCardsCount). Full restart required.');
+      console.error('[FAIL] unable to reach fresh /cards state within the allowed cursor/progress bounds. Full restart required.');
       console.error(JSON.stringify({
         maxStartCardsCount,
         renderer: pick(state?.renderer, ['available', 'href', 'hash', 'title', 'error', 'loading']),
@@ -296,6 +479,43 @@ async function main() {
     }
 
     activeState = freshState;
+    activeUi = getUiCardLibrary(activeState);
+  }
+
+  const activeScroller = activeState?.renderer?.virtualGridScroller || null;
+  const needsInitialSettle =
+    !activeScroller ||
+    typeof activeScroller.scrollTop !== 'number' ||
+    typeof getUiCurrentCount(activeUi) !== 'number' ||
+    getUiCurrentCount(activeUi) <= 0;
+
+  if (needsInitialSettle) {
+    const settledState = await poll(
+      async () => {
+        const s = await getJson('/v1/renderer/state');
+        const ui = getUiCardLibrary(s);
+        const scroller = s?.renderer?.virtualGridScroller || null;
+        const currentCount = getUiCurrentCount(ui);
+        if (!ui || !ui.active) return null;
+        if (typeof currentCount !== 'number' || currentCount <= 0) return null;
+        if (!scroller || typeof scroller.scrollTop !== 'number') return null;
+        return s;
+      },
+      { timeoutMs: 45000, intervalMs: 600 },
+    );
+
+    if (!settledState) {
+      const state = await getJson('/v1/renderer/state');
+      console.error('[FAIL] /cards did not settle to a loaded scroller state after reset.');
+      console.error(JSON.stringify({
+        renderer: pick(state?.renderer, ['available', 'href', 'hash', 'title', 'error', 'loading']),
+        cardLibrary: state?.renderer?.debugState?.cardLibrary || null,
+        scroller: state?.renderer?.virtualGridScroller || null,
+      }, null, 2));
+      process.exit(2);
+    }
+
+    activeState = settledState;
     activeUi = getUiCardLibrary(activeState);
   }
 
@@ -383,16 +603,72 @@ async function main() {
 
   const t0 = await captureTruthPacket('T0');
 
+  let nexusIndexPage = null;
+  try {
+    nexusIndexPage = await getJson('/v1/ipc/nexus-index-page?coreName=card-library&direction=reverse&limit=1');
+  } catch {
+  }
+  const nexusRes = nexusIndexPage?.nexusIndexPage?.value?.res || null;
+  const nexusTotalLength = typeof nexusRes?.totalLength === 'number' ? nexusRes.totalLength : null;
+
   // Paging loop
   const pages = [];
 
   const startUi = t0.ui;
-  const startCount = typeof startUi?.cardsCount === 'number' ? startUi.cardsCount : null;
-  const startTotal = typeof startUi?.indexTotalLength === 'number' ? startUi.indexTotalLength : null;
+  const startCount = getUiVisibleThrough(startUi);
+  let startTotal = getUiTotalLength(startUi);
+  if (typeof startTotal !== 'number' && typeof nexusTotalLength === 'number') startTotal = nexusTotalLength;
   const effectiveTarget =
     typeof startCount === 'number'
       ? (typeof startTotal === 'number' ? Math.min(startCount + targetDelta, startTotal) : startCount + targetDelta)
       : (typeof startTotal === 'number' ? Math.min(targetDelta, startTotal) : targetDelta);
+
+  const emptyLibrary =
+    typeof startTotal === 'number' &&
+    startTotal === 0 &&
+    (startCount === null || startCount === 0) &&
+    (typeof getUiHasMore(startUi) !== 'boolean' || getUiHasMore(startUi) === false);
+  if (emptyLibrary) {
+    const report = {
+      status: 'PASS',
+      baseUrl,
+      target: {
+        targetDelta,
+        effectiveTarget,
+        maxPages,
+        pageSize,
+        maxStartCardsCount,
+      },
+      derived: {
+        reachedTarget: true,
+        reachedEndOfListTruth: true,
+        dropped: {
+          t0: deriveDropped(t0.ui),
+          t1: deriveDropped(t0.ui),
+        },
+      },
+      t0,
+      pagesCount: 0,
+      pagesTail: [],
+      pages: includePages ? [] : undefined,
+      t1: t0,
+      fail: null,
+    };
+
+    const reportJson = stableStringify(report);
+    console.log('[report]');
+    console.log(reportJson);
+
+    if (reportPath) {
+      try {
+        writeFileSync(reportPath, `${reportJson}\n`);
+      } catch (err) {
+        console.error('[ERROR] write reportPath failed:', reportPath);
+        console.error(err && err.message ? err.message : String(err));
+      }
+    }
+    return;
+  }
 
   let prevUi = t0.ui;
 
@@ -406,16 +682,16 @@ async function main() {
     const attemptStartRaw = await getJson('/v1/renderer/state');
     const attemptStartUi = getUiCardLibrary(attemptStartRaw);
 
-    const uiCardsCount = typeof attemptStartUi?.cardsCount === 'number' ? attemptStartUi.cardsCount : null;
-    const uiCursor = typeof attemptStartUi?.indexCursor === 'number' ? attemptStartUi.indexCursor : null;
-    const uiHasMore = typeof attemptStartUi?.indexHasMore === 'boolean' ? attemptStartUi.indexHasMore : null;
-    const uiTotal = typeof attemptStartUi?.indexTotalLength === 'number' ? attemptStartUi.indexTotalLength : null;
+    const uiCardsCount = getUiVisibleThrough(attemptStartUi);
+    const uiCursor = getUiCursor(attemptStartUi);
+    const uiHasMore = getUiHasMore(attemptStartUi);
+    const uiTotal = getUiTotalLength(attemptStartUi);
 
     if (typeof uiCardsCount === 'number' && uiCardsCount >= effectiveTarget) {
       break;
     }
     if (uiHasMore === false) {
-      if (typeof uiCursor === 'number' && typeof uiTotal === 'number' && uiCursor >= uiTotal) {
+      if (hasReachedEndOfList(attemptStartUi)) {
         break;
       }
       break;
@@ -423,8 +699,9 @@ async function main() {
 
     const attemptStartAttempts =
       typeof attemptStartUi?.requestMoreAttempts === 'number' ? attemptStartUi.requestMoreAttempts : null;
-    const attemptStartCount = typeof attemptStartUi?.cardsCount === 'number' ? attemptStartUi.cardsCount : null;
-    const attemptStartCursor = typeof attemptStartUi?.indexCursor === 'number' ? attemptStartUi.indexCursor : null;
+    const attemptStartCount = getUiVisibleThrough(attemptStartUi);
+    const attemptStartRawCardsCount = getUiCardsCount(attemptStartUi);
+    const attemptStartCursor = getUiCursor(attemptStartUi);
 
     const page = {
       pageNo,
@@ -445,11 +722,11 @@ async function main() {
       wheelResults.push(wheelRes && wheelRes.available ? wheelRes.value || wheelRes : wheelRes);
       await sleep(250);
     }
-    const afterWheelRaw = await getJson('/v1/renderer/state');
+    const afterWheelRaw = (await waitForUiProgress(attemptStartRaw, attemptStartUi, { timeoutMs: 1500 })) || await getJson('/v1/renderer/state');
     const afterWheelUi = getUiCardLibrary(afterWheelRaw);
     const afterWheelAttempts =
       typeof afterWheelUi?.requestMoreAttempts === 'number' ? afterWheelUi.requestMoreAttempts : null;
-    const afterWheelCount = typeof afterWheelUi?.cardsCount === 'number' ? afterWheelUi.cardsCount : null;
+    const afterWheelCount = getUiVisibleThrough(afterWheelUi);
     const wheelAttemptsDelta =
       typeof afterWheelAttempts === 'number' && typeof beforeWheelAttempts === 'number'
         ? afterWheelAttempts - beforeWheelAttempts
@@ -465,9 +742,9 @@ async function main() {
         beforeAttempts: beforeWheelAttempts,
         afterAttempts: afterWheelAttempts,
         wheelAttemptsDelta,
-        beforeCards: beforeWheelCards,
-        afterCards: afterWheelCount,
-        wheelCardsDelta,
+        beforeProgress: beforeWheelCards,
+        afterProgress: afterWheelCount,
+        wheelProgressDelta: wheelCardsDelta,
       },
     });
 
@@ -508,9 +785,7 @@ async function main() {
               : { ok: false, error: scrollRes.error || 'unknown' })
           : scrollRes;
 
-      await sleep(250);
-
-      const afterRaw = await getJson('/v1/renderer/state');
+      const afterRaw = (await waitForUiProgress(beforeRaw, beforeUi, { timeoutMs: 1500 })) || await getJson('/v1/renderer/state');
       const afterUi = getUiCardLibrary(afterRaw);
       const afterScroller = afterRaw?.renderer?.virtualGridScroller || null;
 
@@ -549,8 +824,8 @@ async function main() {
         scroll: scrollInfo,
         scrollerBefore: pick(beforeScroller, ['scrollTop', 'scrollHeight', 'clientHeight', 'atBottom']),
         scrollerAfter: pick(afterScroller, ['scrollTop', 'scrollHeight', 'clientHeight', 'atBottom']),
-        uiBefore: pick(beforeUi, ['cardsCount', 'indexCursor', 'indexHasMore', 'isFetchingMore', 'requestMoreAttempts']),
-        uiAfter: pick(afterUi, ['cardsCount', 'indexCursor', 'indexHasMore', 'isFetchingMore', 'requestMoreAttempts']),
+        uiBefore: summarizeUi(beforeUi),
+        uiAfter: summarizeUi(afterUi),
         requestMoreAttemptsDelta,
         requestMoreAttemptsIncremented,
         lastRequestMoreAttempt: attemptChanged ? nextAttempt : undefined,
@@ -563,8 +838,9 @@ async function main() {
     }
 
     const attemptEndAttempts = typeof currentUi?.requestMoreAttempts === 'number' ? currentUi.requestMoreAttempts : null;
-    const attemptEndCount = typeof currentUi?.cardsCount === 'number' ? currentUi.cardsCount : null;
-    const attemptEndCursor = typeof currentUi?.indexCursor === 'number' ? currentUi.indexCursor : null;
+    const attemptEndCount = getUiVisibleThrough(currentUi);
+    const attemptEndRawCardsCount = getUiCardsCount(currentUi);
+    const attemptEndCursor = getUiCursor(currentUi);
     const attemptProgressed =
       typeof attemptStartAttempts === 'number' && typeof attemptEndAttempts === 'number'
         ? attemptEndAttempts > attemptStartAttempts
@@ -577,15 +853,21 @@ async function main() {
         : null;
     const attemptCardsDelta =
       typeof attemptEndCount === 'number' && typeof attemptStartCount === 'number' ? attemptEndCount - attemptStartCount : null;
+    const attemptRawCardsDelta =
+      typeof attemptEndRawCardsCount === 'number' && typeof attemptStartRawCardsCount === 'number'
+        ? attemptEndRawCardsCount - attemptStartRawCardsCount
+        : null;
     const attemptCursorDelta =
       typeof attemptEndCursor === 'number' && typeof attemptStartCursor === 'number'
         ? attemptEndCursor - attemptStartCursor
         : null;
 
     page.summary = {
-      start: pick(attemptStartUi, ['cardsCount', 'indexCursor', 'indexHasMore', 'isFetchingMore', 'requestMoreAttempts']),
-      end: pick(currentUi, ['cardsCount', 'indexCursor', 'indexHasMore', 'isFetchingMore', 'requestMoreAttempts']),
-      cardsCountDelta: attemptCardsDelta,
+      start: summarizeUi(attemptStartUi),
+      end: summarizeUi(currentUi),
+      cardsCountDelta: attemptRawCardsDelta,
+      progressCountDelta: attemptCardsDelta,
+      cursorDelta: attemptCursorDelta,
       indexCursorDelta: attemptCursorDelta,
       requestMoreAttemptsDelta: attemptAttemptsDelta,
     };
@@ -612,7 +894,7 @@ async function main() {
         domScrollerCount: domScroller && typeof domScroller.count === 'number' ? domScroller.count : null,
         chosenScroller: 'first',
         scroller: pick(stallScroller, ['scrollTop', 'scrollHeight', 'clientHeight', 'atBottom']),
-        ui: pick(stallUi, ['cardsCount', 'indexCursor', 'indexHasMore', 'isFetchingMore', 'requestMoreAttempts']),
+        ui: summarizeUi(stallUi),
         lastRequestMoreAttempt: stallUi?.lastRequestMoreAttempt || null,
         lastRequestMoreAttemptSkipReason: stallUi?.lastRequestMoreAttempt?.skipReason || null,
         lastRequestMoreResponse: stallUi?.lastRequestMoreResponse || null,
@@ -626,25 +908,21 @@ async function main() {
   const t1 = await captureTruthPacket('T1');
 
   const uiEnd = t1.ui;
-  const endCount = typeof uiEnd?.cardsCount === 'number' ? uiEnd.cardsCount : null;
-  const endCursor = typeof uiEnd?.indexCursor === 'number' ? uiEnd.indexCursor : null;
-  const endTotal = typeof uiEnd?.indexTotalLength === 'number' ? uiEnd.indexTotalLength : null;
-  const endHasMore = typeof uiEnd?.indexHasMore === 'boolean' ? uiEnd.indexHasMore : null;
+  const endCount = getUiVisibleThrough(uiEnd);
+  const endCursor = getUiCursor(uiEnd);
+  const endTotal = getUiTotalLength(uiEnd);
+  const endHasMore = getUiHasMore(uiEnd);
 
   const reachedTarget = typeof endCount === 'number' ? endCount >= effectiveTarget : false;
-  const reachedEndOfListTruth =
-    endHasMore === false &&
-    typeof endCursor === 'number' &&
-    typeof endTotal === 'number' &&
-    endCursor >= endTotal;
+  const reachedEndOfListTruth = hasReachedEndOfList(uiEnd);
 
   const status = reachedTarget || reachedEndOfListTruth ? 'PASS' : 'FAIL';
 
   let causeCandidate = null;
-  if (endHasMore === false && typeof endCursor === 'number' && typeof endTotal === 'number' && endCursor < endTotal) {
-    causeCandidate = 'ui_index_has_more_false_before_total_cursor';
+  if (endHasMore === false && typeof endCount === 'number' && typeof endTotal === 'number' && endCount < endTotal) {
+    causeCandidate = 'ui_has_more_false_before_total_progress';
   } else if (!reachedTarget && !reachedEndOfListTruth) {
-    causeCandidate = 'ui_cards_count_did_not_reach_target_delta_within_max_pages';
+    causeCandidate = 'ui_progress_did_not_reach_target_delta_within_max_pages';
   }
 
   const smallestDiff = diffObject(t0, t1, ['diagnostics', 'ui']);

@@ -7,6 +7,7 @@ interface NexusNavigatorProps {
     onNavigateChild?: (index: number) => void;
     onNavigateNext?: () => void;
     onNavigatePrev?: () => void;
+    onReset?: () => void;
     hasParent?: boolean;
     hasChildren?: boolean;
     hasSiblings?: boolean;
@@ -27,6 +28,7 @@ export const NexusNavigator: React.FC<NexusNavigatorProps> = ({
     onNavigateChild,
     onNavigateNext,
     onNavigatePrev,
+    onReset,
     hasParent = false,
     hasChildren = false,
     hasSiblings = false,
@@ -34,9 +36,9 @@ export const NexusNavigator: React.FC<NexusNavigatorProps> = ({
 }) => {
     const { viewMode, setViewMode, resetView, globalMuted, setGlobalMuted } = useViewer3DStore();
     const [expanded, setExpanded] = useState(false);
-    
+
     return (
-        <div 
+        <div
             className="absolute bottom-4 left-4 z-50"
             onMouseEnter={() => setExpanded(true)}
             onMouseLeave={() => setExpanded(false)}
@@ -52,56 +54,56 @@ export const NexusNavigator: React.FC<NexusNavigatorProps> = ({
                         onClick={onNavigateParent}
                         disabled={!hasParent}
                         className={`p-1.5 rounded text-xs transition-all ${
-                            hasParent 
-                                ? 'text-cyan-400 hover:bg-cyan-500/20' 
+                            hasParent
+                                ? 'text-cyan-400 hover:bg-cyan-500/20'
                                 : 'text-gray-600 cursor-not-allowed'
                         }`}
                         title="Parent [↑]"
                     >▲</button>
-                    
+
                     {/* Prev */}
                     <button
                         onClick={onNavigatePrev}
                         disabled={!hasSiblings}
                         className={`p-1.5 rounded text-xs transition-all ${
-                            hasSiblings 
-                                ? 'text-purple-400 hover:bg-purple-500/20' 
+                            hasSiblings
+                                ? 'text-purple-400 hover:bg-purple-500/20'
                                 : 'text-gray-600 cursor-not-allowed'
                         }`}
                         title="Previous [←]"
                     >◀</button>
-                    
+
                     {/* Reset/Center */}
                     <button
-                        onClick={resetView}
+                        onClick={() => (onReset ? onReset() : resetView())}
                         className="p-1.5 rounded text-cyan-400 hover:bg-cyan-500/20 transition-all"
                         title="Reset [R]"
                     >⟲</button>
-                    
+
                     {/* Next */}
                     <button
                         onClick={onNavigateNext}
                         disabled={!hasSiblings}
                         className={`p-1.5 rounded text-xs transition-all ${
-                            hasSiblings 
-                                ? 'text-purple-400 hover:bg-purple-500/20' 
+                            hasSiblings
+                                ? 'text-purple-400 hover:bg-purple-500/20'
                                 : 'text-gray-600 cursor-not-allowed'
                         }`}
                         title="Next [→]"
                     >▶</button>
-                    
+
                     {/* Child */}
                     <button
                         onClick={() => onNavigateChild?.(0)}
                         disabled={!hasChildren}
                         className={`p-1.5 rounded text-xs transition-all ${
-                            hasChildren 
-                                ? 'text-purple-400 hover:bg-purple-500/20' 
+                            hasChildren
+                                ? 'text-purple-400 hover:bg-purple-500/20'
                                 : 'text-gray-600 cursor-not-allowed'
                         }`}
                         title={`Children (${childCount}) [↓]`}
                     >▼{childCount > 0 && <span className="text-[8px] ml-0.5">{childCount}</span>}</button>
-                    
+
                     {/* Mute toggle */}
                     <button
                         onClick={() => setGlobalMuted(!globalMuted)}
@@ -111,7 +113,7 @@ export const NexusNavigator: React.FC<NexusNavigatorProps> = ({
                         title={globalMuted ? 'Unmute [M]' : 'Mute [M]'}
                     >{globalMuted ? '🔇' : '🔊'}</button>
                 </div>
-                
+
                 {/* Expanded: View modes */}
                 {expanded && (
                     <div className="mt-2 pt-2 border-t border-gray-700/50">

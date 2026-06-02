@@ -1,7 +1,7 @@
 # CAMPFIRE — Hapa Dev Proto / Hapa AG Mac
 
 Context date: 2026-05-21
-Repository: `/Users/calderwong/Desktop/hapa-dev-proto`
+Repository: `$HAPA_DEV_PROTO_ROOT`
 Global wiki node: `[[Nodes/Existing/hapa-dev-proto|hapa-dev-proto]]`
 
 ## Useful
@@ -30,7 +30,7 @@ Global wiki node: `[[Nodes/Existing/hapa-dev-proto|hapa-dev-proto]]`
 
 - Local app/runtime implementation: route to code workers after checking `docs/.mind/Comms/PROTOCOL.md`.
 - Node ecosystem topology and current status: route through `.Overwatch` and `NODES.md`.
-- Worldbuilding/canon alignment: route through `/Users/calderwong/Desktop/Hapa_Worldbuilding_Wiki/Nodes/Existing/hapa-dev-proto.md`.
+- Worldbuilding/canon alignment: route through `$HAPA_WIKI_ROOT/Nodes/Existing/hapa-dev-proto.md`.
 - License or attribution changes: preserve third-party notices and update both root docs and wiki provenance.
 
 ## Residue

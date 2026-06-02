@@ -1,6 +1,6 @@
 /**
  * Card Types and Interfaces
- * 
+ *
  * Core principle: Every AI-generated derivative gets its own Card and Hypercore.
  * All derivatives maintain parent-child relationships.
  */
@@ -11,7 +11,7 @@
 
 export type MediaType = 'image' | 'video' | 'audio' | 'document' | 'message' | 'pet';
 
-export type ImageSubType = 
+export type ImageSubType =
     | 'generated'       // AI-generated from context
     | 'uploaded'        // User uploaded
     | 'sprite-sheet'    // Grid of animation frames
@@ -19,12 +19,12 @@ export type ImageSubType =
     | 'upscaled'        // AI-upscaled version
     | 'variation';      // AI variation of another image
 
-export type VideoSubType = 
+export type VideoSubType =
     | 'loop-video'      // AI-generated looping video from image
     | 'uploaded'        // User uploaded
     | 'recording';      // Screen/audio recording
 
-export type AudioSubType = 
+export type AudioSubType =
     | 'sprite-sfx'      // Sound effect for sprite animation
     | 'uploaded'        // User uploaded
     | 'recording'       // Voice/audio recording
@@ -42,6 +42,41 @@ export interface ChildReference {
     createdAt?: string;
 }
 
+export interface HapaCardRateRecord {
+    type: 'hapa-card-rate';
+    schemaVersion: 1;
+    rateId: string;
+    cardId?: string;
+    task: string;
+    provider?: string;
+    model?: string;
+    prompt?: string;
+    promptHash?: string;
+    generatedAt: string;
+    costUsd?: number;
+    costCurrency: 'USD';
+    estimated: boolean;
+    status: 'reported' | 'estimated' | 'free-local' | 'missing-usage' | 'unknown-rate';
+    basis: string;
+    rateSource: string;
+    rateSourceUpdated: string;
+    usage?: Record<string, any>;
+    parameters?: Record<string, any>;
+    telemetry?: Record<string, any>;
+    note?: string;
+}
+
+export interface HapaCardRateSummary {
+    costUsd: number;
+    knownCostUsd: number;
+    unknownCount: number;
+    rateCount: number;
+    currency: 'USD';
+    byProvider: Record<string, number>;
+    byTask: Record<string, number>;
+    lastGeneratedAt?: string;
+}
+
 // ============================================================================
 // Image Card
 // ============================================================================
@@ -51,15 +86,15 @@ export interface ImageCard {
     type: 'card';
     mediaType: 'image';
     subType: ImageSubType;
-    
+
     // Relationships
     parentId: string;           // Links to source card
     children?: ChildReference[]; // Child loop videos, upscaled versions, etc.
-    
+
     // Content
     title: string;
     thumbnail?: string;         // Base64 or URL
-    
+
     // File storage
     wormhole?: {
         ingest: {
@@ -67,7 +102,7 @@ export interface ImageCard {
             mimeType?: string;
         };
     };
-    
+
     // Generation metadata
     generationPrompt?: string;      // The crafted prompt used
     generationModel?: string;       // e.g., 'gemini-2.0-flash-exp'
@@ -76,7 +111,9 @@ export interface ImageCard {
         previousPrompt?: string;
         continuationOf?: string;    // cardId of previous image
     };
-    
+    rates?: HapaCardRateRecord[];
+    rateSummary?: HapaCardRateSummary;
+
     // Standard fields
     tags: string[];
     createdAt: string;
@@ -92,15 +129,15 @@ export interface VideoCard {
     type: 'card';
     mediaType: 'video';
     subType: VideoSubType;
-    
+
     // Relationships
     parentId: string;           // For loop-video: points to IMAGE card, not source
     children?: ChildReference[];
-    
+
     // Content
     title: string;
     thumbnail?: string;
-    
+
     // File storage
     wormhole?: {
         ingest: {
@@ -108,7 +145,7 @@ export interface VideoCard {
             mimeType?: string;
         };
     };
-    
+
     // Generation metadata (for loop-videos)
     generationPrompt?: string;      // Motion prompt
     generationModel?: string;
@@ -116,7 +153,9 @@ export interface VideoCard {
         cardId: string;
         path: string;
     };
-    
+    rates?: HapaCardRateRecord[];
+    rateSummary?: HapaCardRateSummary;
+
     // Standard fields
     tags: string[];
     createdAt: string;
@@ -175,7 +214,7 @@ export interface ImageReference {
 
 export function getCardImages(card: any): ImageReference[] {
     const images: ImageReference[] = [];
-    
+
     // NEW: From children array (Image Cards)
     const imageChildren = card.children?.filter((c: ChildReference) => c.type === 'image') || [];
     imageChildren.forEach((child: ChildReference, i: number) => {
@@ -187,7 +226,7 @@ export function getCardImages(card: any): ImageReference[] {
             index: i,
         });
     });
-    
+
     // LEGACY: From imageSet (embedded images, not cards)
     if (card.imageSet?.images?.length > 0) {
         card.imageSet.images.forEach((img: LegacyImageEntry, i: number) => {
@@ -200,7 +239,7 @@ export function getCardImages(card: any): ImageReference[] {
             });
         });
     }
-    
+
     return images;
 }
 

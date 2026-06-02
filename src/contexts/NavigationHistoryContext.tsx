@@ -1,5 +1,7 @@
 import React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { MODE_CONFIG } from '../gravity/uiModes';
+import { useUiModeStore } from '../gravity/useUiModeStore';
 
 type HistoryEntry = {
     pathname: string;
@@ -18,6 +20,12 @@ const NavigationHistoryContext = React.createContext<NavigationHistoryState | nu
 export const NavigationHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const location = useLocation();
     const navigate = useNavigate();
+
+    const isNavigationLocked = React.useCallback(() => {
+        const mode = useUiModeStore.getState().mode;
+        const modeState = MODE_CONFIG[mode];
+        return mode === 'forge' && modeState.panelLocking === 'full';
+    }, []);
 
     const stackRef = React.useRef<HistoryEntry[]>([]);
     const isGoingBackRef = React.useRef(false);
@@ -54,6 +62,9 @@ export const NavigationHistoryProvider: React.FC<{ children: React.ReactNode }> 
     }, [location.hash, location.pathname, location.search]);
 
     const goBack = React.useCallback(() => {
+        if (isNavigationLocked()) {
+            return;
+        }
         const stack = stackRef.current;
         if (stack.length <= 1) {
             return;
@@ -66,7 +77,7 @@ export const NavigationHistoryProvider: React.FC<{ children: React.ReactNode }> 
         isGoingBackRef.current = true;
         navigate(`${prev.pathname}${prev.search}${prev.hash}`);
         setCanGoBack(stack.length > 1);
-    }, [navigate]);
+    }, [isNavigationLocked, navigate]);
 
     const goBackOr = React.useCallback(
         (fallback: string) => {
@@ -85,8 +96,10 @@ export const NavigationHistoryProvider: React.FC<{ children: React.ReactNode }> 
             if (!event.altKey || event.key !== 'ArrowLeft') return;
             const target = event.target as HTMLElement | null;
             const tag = target?.tagName ? String(target.tagName).toLowerCase() : '';
-            const isTyping = tag === 'input' || tag === 'textarea' || (target as any)?.isContentEditable;
+            const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || !!target?.isContentEditable;
             if (isTyping) return;
+
+            if (isNavigationLocked()) return;
 
             const stack = stackRef.current;
             if (stack.length <= 1) return;
@@ -97,7 +110,7 @@ export const NavigationHistoryProvider: React.FC<{ children: React.ReactNode }> 
 
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [goBack]);
+    }, [goBack, isNavigationLocked]);
 
     const value = React.useMemo<NavigationHistoryState>(
         () => ({

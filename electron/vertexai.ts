@@ -1,6 +1,6 @@
 /**
  * Vertex AI Client Module
- * 
+ *
  * Provides a unified interface for Google Cloud Vertex AI services including:
  * - Gemini 3 Pro (Smart LLM)
  * - Gemini 2.5 Flash-Lite (Fast LLM)
@@ -52,6 +52,22 @@ export const MODEL_AUTHORS: Record<string, string> = {
   'imagen-4.0-ultra-generate-001': 'Google',
   'imagen-4.0-fast-generate-001': 'Google',
   'veo-2.0-generate-001': 'Google',
+  'gpt-5.5-pro': 'OpenAI',
+  'gpt-5.5': 'OpenAI',
+  'gpt-5.4-mini': 'OpenAI',
+  'gpt-5.4': 'OpenAI',
+  'gpt-4.1-mini': 'OpenAI',
+  'gpt-4.1': 'OpenAI',
+  'gpt-4o-mini': 'OpenAI',
+  'gpt-4o': 'OpenAI',
+  'openai/gpt-5.5-pro': 'OpenAI',
+  'openai/gpt-5.5': 'OpenAI',
+  'openai/gpt-5.4-mini': 'OpenAI',
+  'openai/gpt-5.4': 'OpenAI',
+  'openai/gpt-4.1-mini': 'OpenAI',
+  'openai/gpt-4.1': 'OpenAI',
+  'openai/gpt-4o-mini': 'OpenAI',
+  'openai/gpt-4o': 'OpenAI',
 };
 
 /**
@@ -109,6 +125,9 @@ export interface ImageGenerationOptions {
   aspectRatio?: string;
   outputMimeType?: string;
   negativePrompt?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryInitialDelayMs?: number;
 }
 
 export interface VideoGenerationOptions {
@@ -288,10 +307,10 @@ export class VertexAIClient {
 
   /**
    * Build the Vertex AI endpoint URL
-   * 
+   *
    * For API Key auth, Vertex AI uses a simplified endpoint:
    * https://aiplatform.googleapis.com/v1/publishers/google/models/{MODEL}:{ACTION}?key={API_KEY}
-   * 
+   *
    * For OAuth/Service Account auth, it uses the regional endpoint:
    * https://{REGION}-aiplatform.googleapis.com/v1/projects/{PROJECT}/locations/{REGION}/publishers/google/models/{MODEL}:{ACTION}
    */
@@ -376,7 +395,7 @@ export class VertexAIClient {
       if (options.maxOutputTokens) body.generationConfig.maxOutputTokens = options.maxOutputTokens;
       if (options.topP !== undefined) body.generationConfig.topP = options.topP;
       if (options.topK !== undefined) body.generationConfig.topK = options.topK;
-      
+
       // Add thinking config if present (Gemini 2.0/3.0 feature)
       if (options.thinkingConfig?.thinking_level) {
         body.generationConfig.thinkingConfig = {
@@ -471,7 +490,7 @@ export class VertexAIClient {
 
   /**
    * Generate image using Imagen 4
-   * 
+   *
    * Models available:
    * - imagen-4.0-generate-001 (standard, recommended)
    * - imagen-4.0-fast-generate-001 (faster, lower quality)
@@ -511,60 +530,115 @@ export class VertexAIClient {
     console.log(`[VertexAI] Imagen endpoint: ${endpoint}`);
     console.log(`[VertexAI] Imagen request body:`, JSON.stringify(body, null, 2));
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: await this.getAuthHeaders(),
-      body: JSON.stringify(body),
-    });
+    const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 120000;
+    const maxRetries = typeof options.maxRetries === 'number' && options.maxRetries >= 0 ? options.maxRetries : 2;
+    const retryInitialDelayMs = typeof options.retryInitialDelayMs === 'number' && options.retryInitialDelayMs > 0
+      ? options.retryInitialDelayMs
+      : 1000;
+    const maxAttempts = Math.max(1, maxRetries + 1);
 
-    const responseText = await response.text();
-    console.log(`[VertexAI] Imagen response status: ${response.status}`);
+    let lastError: any;
 
-    if (!response.ok) {
-      console.error(`[VertexAI] Imagen error response:`, responseText);
-      let errorMessage = response.statusText;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
       try {
-        const errorData = JSON.parse(responseText);
-        errorMessage = errorData.error?.message || errorMessage;
-      } catch { }
-      throw new Error(`Vertex AI Imagen Error (${response.status}): ${errorMessage}`);
+        console.log(`[VertexAI] Imagen attempt ${attempt + 1}/${maxAttempts}`);
+
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: await this.getAuthHeaders(),
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        });
+
+        const responseText = await response.text();
+        console.log(`[VertexAI] Imagen response status: ${response.status}`);
+
+        if (!response.ok) {
+          console.error(`[VertexAI] Imagen error response:`, responseText);
+          let errorMessage = response.statusText;
+          try {
+            const errorData = JSON.parse(responseText);
+            errorMessage = errorData.error?.message || errorMessage;
+          } catch { }
+          const err: any = new Error(`Vertex AI Imagen Error (${response.status}): ${errorMessage}`);
+          err.status = response.status;
+          throw err;
+        }
+
+        let data: any;
+        try {
+          data = JSON.parse(responseText);
+        } catch (e) {
+          console.error(`[VertexAI] Failed to parse Imagen response:`, responseText);
+          const err: any = new Error('Failed to parse Imagen response');
+          err.status = response.status;
+          throw err;
+        }
+
+        console.log(`[VertexAI] Imagen response predictions count: ${data.predictions?.length || 0}`);
+
+        const prediction = data.predictions?.[0];
+
+        if (!prediction) {
+          console.error(`[VertexAI] No predictions in response:`, JSON.stringify(data, null, 2));
+          throw new Error('No predictions in Imagen response');
+        }
+
+        // Check for RAI filtering
+        if (prediction.raiFilteredReason) {
+          console.warn(`[VertexAI] Image filtered by RAI: ${prediction.raiFilteredReason}`);
+          throw new Error(`Image filtered by safety: ${prediction.raiFilteredReason}`);
+        }
+
+        if (!prediction.bytesBase64Encoded) {
+          console.error(`[VertexAI] No image data in prediction:`, JSON.stringify(prediction, null, 2));
+          throw new Error('No image data in Imagen response - image may have been filtered');
+        }
+
+        console.log(`[VertexAI] Imagen success - received ${prediction.bytesBase64Encoded.length} bytes`);
+
+        return {
+          base64: prediction.bytesBase64Encoded,
+          mimeType: prediction.mimeType || 'image/png',
+          raw: data,
+        };
+      } catch (error: any) {
+        let err: any = error;
+        if (err?.name === 'AbortError') {
+          err = new Error(`Vertex AI Imagen request timed out after ${timeoutMs}ms`);
+          err.code = 'ETIMEDOUT';
+        }
+
+        lastError = err;
+
+        const status = err?.status;
+        const code = err?.code;
+        const retryable =
+          code === 'ETIMEDOUT' ||
+          status === 408 ||
+          status === 429 ||
+          (typeof status === 'number' && status >= 500);
+
+        if (attempt < maxAttempts - 1 && retryable) {
+          const backoffMs = retryInitialDelayMs * Math.pow(2, attempt);
+          console.warn(
+            `[VertexAI] Imagen attempt ${attempt + 1}/${maxAttempts} failed (${status || code || err?.message}); retrying in ${backoffMs}ms`
+          );
+          clearTimeout(timer);
+          await new Promise(resolve => setTimeout(resolve, backoffMs));
+          continue;
+        }
+
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
-    let data: any;
-    try {
-      data = JSON.parse(responseText);
-    } catch (e) {
-      console.error(`[VertexAI] Failed to parse Imagen response:`, responseText);
-      throw new Error('Failed to parse Imagen response');
-    }
-
-    console.log(`[VertexAI] Imagen response predictions count: ${data.predictions?.length || 0}`);
-
-    const prediction = data.predictions?.[0];
-
-    if (!prediction) {
-      console.error(`[VertexAI] No predictions in response:`, JSON.stringify(data, null, 2));
-      throw new Error('No predictions in Imagen response');
-    }
-
-    // Check for RAI filtering
-    if (prediction.raiFilteredReason) {
-      console.warn(`[VertexAI] Image filtered by RAI: ${prediction.raiFilteredReason}`);
-      throw new Error(`Image filtered by safety: ${prediction.raiFilteredReason}`);
-    }
-
-    if (!prediction.bytesBase64Encoded) {
-      console.error(`[VertexAI] No image data in prediction:`, JSON.stringify(prediction, null, 2));
-      throw new Error('No image data in Imagen response - image may have been filtered');
-    }
-
-    console.log(`[VertexAI] Imagen success - received ${prediction.bytesBase64Encoded.length} bytes`);
-
-    return {
-      base64: prediction.bytesBase64Encoded,
-      mimeType: prediction.mimeType || 'image/png',
-      raw: data,
-    };
+    throw lastError;
   }
 
   /**

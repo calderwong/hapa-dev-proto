@@ -7,13 +7,13 @@ test('mapCapabilityToChatSelection returns null when capability is missing provi
   assert.equal(mapCapabilityToChatSelection(null), null);
   assert.equal(mapCapabilityToChatSelection(undefined), null);
   assert.equal(mapCapabilityToChatSelection({ provider: 'openai' }), null);
-  assert.equal(mapCapabilityToChatSelection({ modelId: 'gpt-4.1-mini' }), null);
+  assert.equal(mapCapabilityToChatSelection({ modelId: 'gpt-5.5' }), null);
 });
 
 test('mapCapabilityToChatSelection maps known providers correctly', () => {
   assert.deepEqual(
-    mapCapabilityToChatSelection({ provider: 'openai', modelId: 'gpt-4.1-mini' }),
-    { provider: 'openai', modelId: 'gpt-4.1-mini' },
+    mapCapabilityToChatSelection({ provider: 'openai', modelId: 'gpt-5.5' }),
+    { provider: 'openai', modelId: 'gpt-5.5' },
   );
 
   assert.deepEqual(

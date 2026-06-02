@@ -11,23 +11,23 @@ import ImagenOptionsPanel, { type ImagenOptions } from '../components/ImagenOpti
 import { mapCapabilityToChatSelection } from '../utils/phamiliarChat.mjs';
 
 // Memoized component for Veo options bar to prevent expensive base64 re-processing
-const VeoOptionsBar = memo(({ 
-  veoOptions, 
-  onExpand 
-}: { 
-  veoOptions: VeoOptions; 
+const VeoOptionsBar = memo(({
+  veoOptions,
+  onExpand
+}: {
+  veoOptions: VeoOptions;
   onExpand: () => void;
 }) => {
   // Memoize data URLs to avoid recomputing on every render
-  const startFrameDataUrl = useMemo(() => 
-    veoOptions.startFrameBase64 
+  const startFrameDataUrl = useMemo(() =>
+    veoOptions.startFrameBase64
       ? `data:${veoOptions.startFrameMimeType};base64,${veoOptions.startFrameBase64}`
       : null,
     [veoOptions.startFrameBase64, veoOptions.startFrameMimeType]
   );
 
-  const endFrameDataUrl = useMemo(() => 
-    veoOptions.endFrameBase64 
+  const endFrameDataUrl = useMemo(() =>
+    veoOptions.endFrameBase64
       ? `data:${veoOptions.endFrameMimeType};base64,${veoOptions.endFrameBase64}`
       : null,
     [veoOptions.endFrameBase64, veoOptions.endFrameMimeType]
@@ -218,7 +218,7 @@ const Chat: React.FC = () => {
   const [aimlApiModels, setAimlApiModels] = useState<ModelInfo[]>([]);
   const [llamaModels, setLlamaModels] = useState<ModelInfo[]>([]);
   const [selectedGeminiModel, setSelectedGeminiModel] = useState('gemini-pro');
-  const [selectedOpenAIModel, setSelectedOpenAIModel] = useState('gpt-4.1-mini');
+  const [selectedOpenAIModel, setSelectedOpenAIModel] = useState('gpt-5.5');
   const [selectedAimlApiModel, setSelectedAimlApiModel] = useState('gpt-4o');
   const [selectedLlamaModel, setSelectedLlamaModel] = useState('');
 
@@ -234,10 +234,10 @@ const Chat: React.FC = () => {
   const [chatMode, setChatMode] = useState<ChatMode>('request-response');
   const [inputAttachments, setInputAttachments] = useState<Attachment[]>([]);
   const [userAvatar, setUserAvatar] = useState<string | null>(null);
-  
+
   // Attached message cards for context reference
   const [attachedMessageCards, setAttachedMessageCards] = useState<AttachedMessageCard[]>([]);
-  
+
   // Card picker modal state
   const [showCardPicker, setShowCardPicker] = useState(false);
   const [cardLibraryCards, setCardLibraryCards] = useState<any[]>([]);
@@ -284,7 +284,7 @@ const Chat: React.FC = () => {
   const [isDraggingFrame, setIsDraggingFrame] = useState(false);
   const [frameDropTarget, setFrameDropTarget] = useState<'start' | 'end' | null>(null);
   const dragCounterRef = useRef(0);
-  
+
   // Media sidebar state
   const [showMediaSidebar, setShowMediaSidebar] = useState(true);
   const MEDIA_SIDEBAR_STORAGE_KEY = 'chatMediaSidebarVisible';
@@ -308,10 +308,10 @@ const Chat: React.FC = () => {
       try {
         // Strip thumbnail and content to save localStorage space (avoid QuotaExceededError)
         const toSave = Object.entries(messageCardState).reduce((acc, [k, v]) => {
-          acc[k] = { 
-            hasCard: v.hasCard, 
-            cardCoreName: v.cardCoreName, 
-            isSaving: v.isSaving 
+          acc[k] = {
+            hasCard: v.hasCard,
+            cardCoreName: v.cardCoreName,
+            isSaving: v.isSaving
           };
           return acc;
         }, {} as typeof messageCardState);
@@ -371,10 +371,10 @@ const Chat: React.FC = () => {
     messageRole?: 'user' | 'model';
     attachmentCount?: number;
   };
-  
+
   const threadMedia = useMemo<ThreadMediaItem[]>(() => {
     const items: ThreadMediaItem[] = [];
-    
+
     messages.forEach((msg) => {
       // Add generated videos
       if (msg.video?.localPath) {
@@ -388,7 +388,7 @@ const Chat: React.FC = () => {
           messageId: msg.id,
         });
       }
-      
+
       // Add extracted frames/audio for this message
       const msgExtracted = extractedCards[msg.id];
       if (msgExtracted) {
@@ -405,7 +405,7 @@ const Chat: React.FC = () => {
           });
         });
       }
-      
+
       // Add image attachments from user messages
       if (msg.role === 'user' && msg.attachments) {
         msg.attachments.forEach((att, idx) => {
@@ -422,7 +422,7 @@ const Chat: React.FC = () => {
           }
         });
       }
-      
+
       // Add saved message cards
       const msgCardInfo = messageCardState[msg.id];
       if (msgCardInfo?.hasCard && msgCardInfo.cardCoreName) {
@@ -452,7 +452,7 @@ const Chat: React.FC = () => {
         });
       }
     });
-    
+
     return items;
   }, [messages, extractedCards, messageCardState]);
 
@@ -490,7 +490,7 @@ const Chat: React.FC = () => {
     if (!window.electronAPI?.p2pRead) return;
     try {
       const entries = await window.electronAPI.p2pRead(CARD_LIBRARY_CORE_NAME);
-      
+
       // Parse card-index entries
       const parsedMap = new Map<string, any>();
       for (const raw of entries) {
@@ -503,7 +503,7 @@ const Chat: React.FC = () => {
           parsedMap.set(cardId, { ...data, cardId });
         } catch { /* ignore */ }
       }
-      
+
       // Enrich with card records to determine mediaKind
       const enriched = await Promise.all(
         Array.from(parsedMap.values()).map(async (entry) => {
@@ -512,12 +512,12 @@ const Chat: React.FC = () => {
             const cardData = await window.electronAPI.p2pRead(entry.coreName);
             const cardRecord = cardData?.[0] ? JSON.parse(cardData[0]) : null;
             if (!cardRecord) return entry;
-            
+
             // Determine media kind and get data
             let mediaKind: string | undefined;
             let thumbnail = entry.thumbnail;
             let mediaLocalPath: string | undefined;
-            
+
             if (cardRecord.kind === 'message' || cardRecord.message) {
               mediaKind = 'message';
               if (cardRecord.attachments?.[0]?.dataUrl) {
@@ -534,17 +534,17 @@ const Chat: React.FC = () => {
               mediaKind = 'audio';
               mediaLocalPath = cardRecord.audio.localPath;
             }
-            
+
             return { ...entry, mediaKind, thumbnail, mediaLocalPath, cardRecord };
           } catch { return entry; }
         })
       );
-      
+
       // Filter to only media cards (not message cards)
       const mediaCards = enriched
         .filter((e) => e.mediaKind && e.mediaKind !== 'message')
         .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      
+
       setCardLibraryCards(mediaCards);
     } catch (e) {
       console.error('Failed to load card library:', e);
@@ -560,13 +560,13 @@ const Chat: React.FC = () => {
   // Handler to add card from picker as attachment
   const handleAddCardAsAttachment = async (card: any) => {
     if (!card) return;
-    
+
     console.log('Adding card as attachment:', card);
-    
+
     // Get the media data from the card - try multiple sources
     let dataUrl: string | undefined;
     let mimeType = 'image/png';
-    
+
     // Priority: thumbnail > cardRecord data > mediaLocalPath
     if (card.thumbnail && card.thumbnail.startsWith('data:')) {
       dataUrl = card.thumbnail;
@@ -589,28 +589,28 @@ const Chat: React.FC = () => {
         console.error('Failed to read card media from local path:', e);
       }
     }
-    
+
     // Final fallback: try to get from video thumbnail or any other source
     if (!dataUrl && card.cardRecord?.video?.thumbnailDataUrl) {
       dataUrl = card.cardRecord.video.thumbnailDataUrl;
     }
-    
+
     if (!dataUrl) {
       console.warn('No media data found for card:', card.cardId, card);
       alert('Unable to load media from this card. Try an image card with a thumbnail.');
       return;
     }
-    
+
     // Extract base64 from dataUrl
     const base64Match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
     if (!base64Match) {
       console.warn('Invalid dataUrl format:', dataUrl?.substring(0, 50));
       return;
     }
-    
+
     mimeType = base64Match[1];
     const base64 = base64Match[2];
-    
+
     // Create attachment with card source info
     const newAttachment: Attachment = {
       file: new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], card.name || `card-${card.cardId}`, { type: mimeType }),
@@ -624,7 +624,7 @@ const Chat: React.FC = () => {
         name: card.name,
       },
     };
-    
+
     console.log('Created attachment:', newAttachment.mimeType, newAttachment.fromCard);
     setInputAttachments(prev => [...prev, newAttachment]);
     setShowCardPicker(false);
@@ -741,7 +741,7 @@ const Chat: React.FC = () => {
   useEffect(() => {
     const handleDragEnter = (e: DragEvent) => {
       // Check if it's an image being dragged (from card library)
-      const hasImageType = e.dataTransfer?.types?.includes('application/json') || 
+      const hasImageType = e.dataTransfer?.types?.includes('application/json') ||
                            e.dataTransfer?.types?.includes('Files');
       if (hasImageType && isVeoModelSelected) {
         dragCounterRef.current++;
@@ -754,7 +754,7 @@ const Chat: React.FC = () => {
         }
       }
     };
-    
+
     const handleDragLeave = (e: DragEvent) => {
       dragCounterRef.current--;
       if (dragCounterRef.current === 0) {
@@ -762,13 +762,13 @@ const Chat: React.FC = () => {
         setFrameDropTarget(null);
       }
     };
-    
+
     const handleDragEnd = () => {
       dragCounterRef.current = 0;
       setIsDraggingFrame(false);
       setFrameDropTarget(null);
     };
-    
+
     const handleDrop = () => {
       dragCounterRef.current = 0;
       setIsDraggingFrame(false);
@@ -779,7 +779,7 @@ const Chat: React.FC = () => {
     window.addEventListener('dragleave', handleDragLeave, true);
     window.addEventListener('dragend', handleDragEnd, true);
     window.addEventListener('drop', handleDrop, true);
-    
+
     return () => {
       window.removeEventListener('dragenter', handleDragEnter, true);
       window.removeEventListener('dragleave', handleDragLeave, true);
@@ -940,7 +940,7 @@ const Chat: React.FC = () => {
 
       // Build parent references (cards whose media was attached or context cards)
       const parentCards: Array<{ cardId: string; coreName: string; relation: string }> = [];
-      
+
       // Add parent cards from attachments
       if (message.parentCardRefs) {
         message.parentCardRefs.forEach(ref => {
@@ -951,7 +951,7 @@ const Chat: React.FC = () => {
           });
         });
       }
-      
+
       // Add context cards (attached message cards)
       if (message.attachedMessageCards) {
         message.attachedMessageCards.forEach(card => {
@@ -1019,7 +1019,7 @@ const Chat: React.FC = () => {
 
       // Add to library index
       await window.electronAPI.p2pCreateCore(CARD_LIBRARY_CORE_NAME);
-      
+
       // Generate a thumbnail for the card (prefer: attachments > embedded images > video)
       const thumbnail = attachments.length > 0 && attachments[0].dataUrl
         ? attachments[0].dataUrl
@@ -1326,7 +1326,7 @@ const Chat: React.FC = () => {
         // Handle Veo video generation separately
         if (isVideoGeneration && window.electronAPI.generateVideoWithGemini) {
           console.log('Starting Veo video generation...');
-          
+
           // Build video payload from veoOptions
           const videoPayload: any = {
             prompt: requestText,
@@ -1343,7 +1343,7 @@ const Chat: React.FC = () => {
           if (veoOptions.imageMode !== 'none') {
             // Use image from veoOptions panel if set, otherwise fall back to chat attachment
             const imageAttachment = currentAttachments.find(att => att.mimeType.startsWith('image/'));
-            
+
             if (veoOptions.startFrameBase64 && veoOptions.startFrameMimeType) {
               // Use image from Veo panel
               videoPayload.imageBase64 = veoOptions.startFrameBase64;
@@ -1368,7 +1368,7 @@ const Chat: React.FC = () => {
 
           try {
             let videoResult = await window.electronAPI.generateVideoWithGemini(videoPayload);
-            
+
             if (activeRequestIdRef.current !== requestId) return;
 
             const endTime = Date.now();
@@ -1407,7 +1407,7 @@ const Chat: React.FC = () => {
             videoResult = null as any;
           } catch (videoError: any) {
             if (activeRequestIdRef.current !== requestId) return;
-            
+
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -2071,8 +2071,8 @@ const Chat: React.FC = () => {
                                   className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-900/30 border border-purple-500/30 rounded text-[10px] text-purple-300 hover:bg-purple-500/30 hover:border-purple-400 transition-all"
                                   title={`View message card: ${card.preview}`}
                                 >
-                                  <rux-icon 
-                                    icon={card.role === 'user' ? 'person' : 'smart-toy'} 
+                                  <rux-icon
+                                    icon={card.role === 'user' ? 'person' : 'smart-toy'}
                                     size="10px"
                                     className={card.role === 'user' ? 'text-cyan-400' : 'text-purple-400'}
                                   ></rux-icon>
@@ -2100,8 +2100,8 @@ const Chat: React.FC = () => {
                                 <div key={index} className="group relative">
                                   {att.mimeType.startsWith('image/') ? (
                                     <div className={`relative rounded overflow-hidden bg-black/30 ${
-                                      isFromCard 
-                                        ? 'border-2 border-purple-500/70 ring-1 ring-purple-500/30' 
+                                      isFromCard
+                                        ? 'border-2 border-purple-500/70 ring-1 ring-purple-500/30'
                                         : 'border border-astro-border'
                                     }`}>
                                       <img
@@ -2160,8 +2160,8 @@ const Chat: React.FC = () => {
                                     </div>
                                   ) : (
                                     <div className={`flex items-center gap-2 px-3 py-2 rounded bg-astro-dark/50 ${
-                                      isFromCard 
-                                        ? 'border-2 border-purple-500/70' 
+                                      isFromCard
+                                        ? 'border-2 border-purple-500/70'
                                         : 'border border-astro-border'
                                     }`}>
                                       <rux-icon icon="insert-drive-file" size="small" className={isFromCard ? 'text-purple-400' : 'text-astro-off'}></rux-icon>
@@ -2197,7 +2197,7 @@ const Chat: React.FC = () => {
                                   const saveState = videoSaveStates[msg.id] || 'idle';
                                   const isSaving = saveState === 'saving';
                                   const isSaved = saveState === 'saved';
-                                  
+
                                   return (
                                     <button
                                       onClick={async () => {
@@ -2220,8 +2220,8 @@ const Chat: React.FC = () => {
                                       }}
                                       disabled={isSaving || isSaved}
                                       className={`group/btn flex items-center rounded backdrop-blur-sm border transition-all duration-300 ease-out overflow-hidden h-9 p-0 ${
-                                        isSaved 
-                                          ? 'bg-emerald-500/90 text-white border-emerald-400/50 w-[100px] cursor-default' 
+                                        isSaved
+                                          ? 'bg-emerald-500/90 text-white border-emerald-400/50 w-[100px] cursor-default'
                                           : isSaving
                                             ? 'bg-amber-500/80 text-black border-amber-400/50 w-[100px] cursor-wait'
                                             : 'bg-black/80 hover:bg-purple-500 text-purple-400 hover:text-black border-white/10 w-9 hover:w-[130px]'
@@ -2259,45 +2259,45 @@ const Chat: React.FC = () => {
                                   const card = msgCards[extractType];
                                   const isExtracting = extractingStates[msg.id]?.[extractType] || false;
                                   const isDone = !!card;
-                                  
+
                                   const labels = {
                                     firstFrame: { icon: 'first-page', label: 'First Frame', doneLabel: 'Extracted' },
                                     lastFrame: { icon: 'last-page', label: 'Last Frame', doneLabel: 'Extracted' },
                                     audio: { icon: 'audiotrack', label: 'Audio', doneLabel: 'Extracted' },
                                   };
                                   const config = labels[extractType];
-                                  
+
                                   return (
                                     <button
                                       key={extractType}
                                       onClick={async () => {
                                         if (isExtracting || isDone) return;
                                         if (!msg.video?.localPath) return;
-                                        
+
                                         setExtractingStates(prev => ({
                                           ...prev,
                                           [msg.id]: { ...prev[msg.id], [extractType]: true }
                                         }));
-                                        
+
                                         try {
                                           let result: any;
                                           if (extractType === 'audio') {
                                             result = await window.electronAPI.extractVideoAudio({ videoPath: msg.video.localPath });
                                           } else {
                                             const frameType = extractType === 'firstFrame' ? 'first' : 'last';
-                                            result = await window.electronAPI.extractVideoFrame({ 
-                                              videoPath: msg.video.localPath, 
-                                              frameType 
+                                            result = await window.electronAPI.extractVideoFrame({
+                                              videoPath: msg.video.localPath,
+                                              frameType
                                             });
                                           }
-                                          
+
                                           // Create card core name (matches library pattern)
                                           const coreName = `card-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
                                           const parentVideoCardId = videoSaveStates[msg.id] === 'saved' ? msg.id : undefined;
-                                          const dataUrl = extractType === 'audio' 
+                                          const dataUrl = extractType === 'audio'
                                             ? `data:${result.mimeType};base64,${result.audioBase64}`
                                             : `data:${result.mimeType};base64,${result.imageBase64}`;
-                                          
+
                                           // Create the card record
                                           const cardRecord = extractType === 'audio' ? {
                                             type: 'card',
@@ -2320,11 +2320,11 @@ const Chat: React.FC = () => {
                                             tags: ['extracted', 'frame', extractType === 'firstFrame' ? 'first' : 'last', 'veo'],
                                             createdAt: new Date().toISOString(),
                                           };
-                                          
+
                                           // Create core and save card
                                           await window.electronAPI.p2pCreateCore(coreName);
                                           await window.electronAPI.p2pAppend({ name: coreName, data: JSON.stringify(cardRecord) });
-                                          
+
                                           // Add to library index (cardId = coreName for proper lookup)
                                           await window.electronAPI.p2pCreateCore('card-library');
                                           await window.electronAPI.p2pAppend({ name: 'card-library', data: JSON.stringify({
@@ -2334,18 +2334,18 @@ const Chat: React.FC = () => {
                                             kind: extractType === 'audio' ? 'audio' : 'image',
                                             parentVideoId: parentVideoCardId,
                                           })});
-                                          
+
                                           // Store in state for persistence and preview
                                           setExtractedCards(prev => ({
                                             ...prev,
-                                            [msg.id]: { 
-                                              ...prev[msg.id], 
-                                              [extractType]: { 
-                                                cardId: coreName, 
-                                                coreName, 
+                                            [msg.id]: {
+                                              ...prev[msg.id],
+                                              [extractType]: {
+                                                cardId: coreName,
+                                                coreName,
                                                 dataUrl,
                                                 kind: extractType === 'audio' ? 'audio' : 'image'
-                                              } 
+                                              }
                                             }
                                           }));
                                         } catch (err) {
@@ -2405,7 +2405,7 @@ const Chat: React.FC = () => {
                                       className={`group relative rounded border border-purple-500/30 overflow-hidden hover:border-purple-400 transition-all cursor-pointer ${
                                         card.kind === 'image' ? 'cursor-grab active:cursor-grabbing' : ''
                                       }`}
-                                      title={card.kind === 'image' 
+                                      title={card.kind === 'image'
                                         ? `Drag to Veo frame slot, or click to view in Card Library`
                                         : `View audio in Card Library`}
                                     >
@@ -2626,24 +2626,24 @@ const Chat: React.FC = () => {
                             {msg.content}
                           </ReactMarkdown>
                         </div>
-                        
+
                         {/* Message Actions Bar */}
                         <div className="flex items-center gap-2 mt-3 pt-2 border-t border-white/5">
                           {(() => {
                             const msgCardState = messageCardState[msg.id];
                             const isSaving = msgCardState?.isSaving;
                             const hasCard = msgCardState?.hasCard;
-                            
+
                             const handleSaveMessage = async () => {
                               if (isSaving || hasCard) return;
-                              
+
                               setMessageCardState(prev => ({
                                 ...prev,
                                 [msg.id]: { hasCard: false, isSaving: true }
                               }));
-                              
+
                               const cardCoreName = await createMessageCard(msg);
-                              
+
                               // Get thumbnail: prefer attachments, then embedded images in content
                               let thumbnail = msg.attachments?.[0]?.dataUrl || msg.attachments?.[0]?.previewUrl;
                               if (!thumbnail) {
@@ -2653,11 +2653,11 @@ const Chat: React.FC = () => {
                                   thumbnail = embeddedImages[0].dataUrl;
                                 }
                               }
-                              
+
                               setMessageCardState(prev => ({
                                 ...prev,
-                                [msg.id]: { 
-                                  hasCard: !!cardCoreName, 
+                                [msg.id]: {
+                                  hasCard: !!cardCoreName,
                                   cardCoreName: cardCoreName || undefined,
                                   isSaving: false,
                                   thumbnail,
@@ -2665,22 +2665,22 @@ const Chat: React.FC = () => {
                                 }
                               }));
                             };
-                            
+
                             return (
                               <button
                                 onClick={handleSaveMessage}
                                 disabled={isSaving}
                                 className={`group/save flex items-center gap-1.5 px-2 py-1 rounded text-[10px] font-medium transition-all ${
-                                  hasCard 
-                                    ? 'bg-green-500/20 text-green-400 border border-green-500/30 cursor-default' 
+                                  hasCard
+                                    ? 'bg-green-500/20 text-green-400 border border-green-500/30 cursor-default'
                                     : isSaving
                                       ? 'bg-purple-500/20 text-purple-400 border border-purple-500/30 cursor-wait'
                                       : 'bg-gray-800/50 text-gray-400 border border-gray-700/50 hover:bg-purple-500/20 hover:text-purple-300 hover:border-purple-500/30'
                                 }`}
-                                title={hasCard 
-                                  ? `Saved as card: ${msgCardState?.cardCoreName}` 
-                                  : isSaving 
-                                    ? 'Saving...' 
+                                title={hasCard
+                                  ? `Saved as card: ${msgCardState?.cardCoreName}`
+                                  : isSaving
+                                    ? 'Saving...'
                                     : 'Save this message as a card in the library'}
                               >
                                 {isSaving ? (
@@ -2697,7 +2697,7 @@ const Chat: React.FC = () => {
                               </button>
                             );
                           })()}
-                          
+
                           {messageCardState[msg.id]?.hasCard && (
                             <button
                               onClick={() => navigate(`/cards?cardId=${messageCardState[msg.id]?.cardCoreName}`)}
@@ -2735,7 +2735,7 @@ const Chat: React.FC = () => {
           <div ref={messagesEndRef} />
         </div>
         </div>
-        
+
         {/* Media Sidebar - Thread Gallery */}
         {threadMedia.length > 0 && (
           <div className={`flex-none border-l border-gray-800 bg-gray-900/50 transition-all duration-300 ${
@@ -2747,15 +2747,15 @@ const Chat: React.FC = () => {
               className="w-full px-2 py-2 flex items-center justify-center gap-2 text-xs text-gray-400 hover:text-white hover:bg-gray-800/50 border-b border-gray-800 transition-colors"
               title={showMediaSidebar ? 'Collapse media gallery' : 'Expand media gallery'}
             >
-              <rux-icon 
-                icon={showMediaSidebar ? 'chevron-right' : 'chevron-left'} 
+              <rux-icon
+                icon={showMediaSidebar ? 'chevron-right' : 'chevron-left'}
                 size="extra-small"
               ></rux-icon>
               {showMediaSidebar && (
                 <span className="font-medium uppercase tracking-wider">Media ({threadMedia.length})</span>
               )}
             </button>
-            
+
             {/* Media Items */}
             {showMediaSidebar && (
               <div className="p-2 space-y-2 overflow-y-auto max-h-[calc(100vh-200px)]">
@@ -2775,7 +2775,7 @@ const Chat: React.FC = () => {
                           attachmentCount: item.attachmentCount,
                         }));
                         e.dataTransfer.setData('text/plain', item.messageContent || '');
-                        
+
                         // If message has image thumbnail, also allow dragging as image
                         if (item.dataUrl) {
                           e.dataTransfer.setData('application/json', JSON.stringify({
@@ -2808,7 +2808,7 @@ const Chat: React.FC = () => {
                     className={`group relative rounded border border-gray-700/50 overflow-hidden transition-all hover:border-purple-500/50 ${
                       item.type === 'image' || item.type === 'message' ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
                     }`}
-                    title={item.type === 'image' 
+                    title={item.type === 'image'
                       ? `${item.label} - Drag to frame slot or click to view`
                       : item.type === 'message'
                         ? `${item.label} - Drag to input to attach context, or click to view`
@@ -2827,8 +2827,8 @@ const Chat: React.FC = () => {
                       item.dataUrl ? (
                         /* Message card with image thumbnail */
                         <div className="relative w-full h-20">
-                          <img 
-                            src={item.dataUrl} 
+                          <img
+                            src={item.dataUrl}
                             alt={item.label}
                             className="w-full h-full object-cover"
                           />
@@ -2861,14 +2861,14 @@ const Chat: React.FC = () => {
                         </div>
                       )
                     ) : (
-                      <img 
-                        src={item.dataUrl} 
+                      <img
+                        src={item.dataUrl}
                         alt={item.label}
                         draggable={false}
                         className="w-full h-20 object-cover"
                       />
                     )}
-                    
+
                     {/* Overlay on hover */}
                     <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                       {item.type === 'image' ? (
@@ -2879,21 +2879,21 @@ const Chat: React.FC = () => {
                         <rux-icon icon="open-in-new" size="extra-small" className="text-white"></rux-icon>
                       )}
                     </div>
-                    
+
                     {/* Label */}
                     <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent px-1.5 py-1">
                       <p className="text-[9px] text-white truncate font-medium">{item.label}</p>
                       <p className="text-[8px] text-gray-400 truncate capitalize">{item.source}</p>
                     </div>
-                    
+
                     {/* Type badge */}
                     <div className={`absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center ${
                       item.type === 'video' ? 'bg-purple-500' :
                       item.type === 'audio' ? 'bg-cyan-500' :
                       item.type === 'message' ? 'bg-purple-600' : 'bg-green-500'
                     }`}>
-                      <rux-icon 
-                        icon={item.type === 'video' ? 'videocam' : item.type === 'audio' ? 'audiotrack' : item.type === 'message' ? 'chat' : 'image'} 
+                      <rux-icon
+                        icon={item.type === 'video' ? 'videocam' : item.type === 'audio' ? 'audiotrack' : item.type === 'message' ? 'chat' : 'image'}
                         size="12px"
                         className="text-white"
                       ></rux-icon>
@@ -2902,7 +2902,7 @@ const Chat: React.FC = () => {
                 ))}
               </div>
             )}
-            
+
             {/* Collapsed State - Just icons */}
             {!showMediaSidebar && (
               <div className="p-1 space-y-1 overflow-y-auto">
@@ -2932,8 +2932,8 @@ const Chat: React.FC = () => {
                       <div className={`w-full h-full flex items-center justify-center ${
                         item.type === 'video' ? 'bg-purple-900/50' : 'bg-cyan-900/50'
                       }`}>
-                        <rux-icon 
-                          icon={item.type === 'video' ? 'videocam' : 'audiotrack'} 
+                        <rux-icon
+                          icon={item.type === 'video' ? 'videocam' : 'audiotrack'}
                           size="12px"
                           className={item.type === 'video' ? 'text-purple-400' : 'text-cyan-400'}
                         ></rux-icon>
@@ -2957,9 +2957,9 @@ const Chat: React.FC = () => {
         <div className="px-4 pb-0">
           <div className="max-w-4xl mx-auto">
             {!showVeoPanel ? (
-              <VeoOptionsBar 
-                veoOptions={veoOptions} 
-                onExpand={() => setShowVeoPanel(true)} 
+              <VeoOptionsBar
+                veoOptions={veoOptions}
+                onExpand={() => setShowVeoPanel(true)}
               />
             ) : (
               <VeoOptionsPanel
@@ -3052,7 +3052,7 @@ const Chat: React.FC = () => {
           className="fixed inset-0 bg-black/90 z-[100] flex items-center justify-center backdrop-blur-sm"
           onClick={() => setShowCardPicker(false)}
         >
-          <div 
+          <div
             className="bg-[#1b2d3e] border border-[#2b4a63] rounded-xl shadow-2xl max-w-3xl w-full max-h-[80vh] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
@@ -3070,7 +3070,7 @@ const Chat: React.FC = () => {
                 <rux-icon icon="close" size="small"></rux-icon>
               </button>
             </div>
-            
+
             {/* Card Grid */}
             <div className="p-4 overflow-y-auto max-h-[calc(80vh-60px)] bg-[#1b2d3e]">
               {cardLibraryCards.length === 0 ? (
@@ -3095,19 +3095,19 @@ const Chat: React.FC = () => {
                         />
                       ) : (
                         <div className="w-full h-full bg-[#101923] flex items-center justify-center">
-                          <rux-icon 
-                            icon={card.mediaKind === 'video' ? 'videocam' : card.mediaKind === 'audio' ? 'audiotrack' : 'image'} 
+                          <rux-icon
+                            icon={card.mediaKind === 'video' ? 'videocam' : card.mediaKind === 'audio' ? 'audiotrack' : 'image'}
                             size="medium"
                             className="text-[#2b4a63]"
                           ></rux-icon>
                         </div>
                       )}
-                      
+
                       {/* Hover overlay */}
                       <div className="absolute inset-0 bg-purple-600/0 group-hover:bg-purple-600/30 transition-colors flex items-center justify-center">
                         <rux-icon icon="add-circle" size="large" className="text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow-lg"></rux-icon>
                       </div>
-                      
+
                       {/* Type badge */}
                       <div className={`absolute top-1 right-1 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
                         card.mediaKind === 'video' ? 'bg-purple-600' :
@@ -3115,7 +3115,7 @@ const Chat: React.FC = () => {
                       } text-white shadow-md`}>
                         {card.mediaKind}
                       </div>
-                      
+
                       {/* Name */}
                       <div className="absolute bottom-0 left-0 right-0 px-1.5 py-1 bg-gradient-to-t from-black/90 to-transparent">
                         <p className="text-[9px] text-white truncate font-medium">{card.name || card.cardId?.slice(0, 12)}</p>

@@ -1,0 +1,75 @@
+{
+  "id": "avatar-sheet-to-trellis-3d-asset",
+  "name": "Avatar Sheet To Trellis 3D Asset",
+  "summary": "Prepare Hapa Avatar dashboard sheets as Trellis-ready source images and queue provenance-bearing 3D asset jobs.",
+  "color": 6200477,
+  "steps": [
+    {
+      "source": "hapa-avatar-dashboard",
+      "target": "hapa-avatar-3d-node",
+      "layer": "DATA",
+      "label": "Avatar index gives the 3D node images, OCR, visual extraction, and source folders.",
+      "explanation": [
+        "The dashboard is the source of truth for avatar folders and character sheet evidence.",
+        "The 3D node reads the index instead of guessing filesystem layout."
+      ]
+    },
+    {
+      "source": "hapa-avatar-3d-node",
+      "target": "agent-skill",
+      "layer": "API",
+      "label": "The node returns a plan: use existing, review existing, or generate a missing full-body source.",
+      "explanation": [
+        "The agent does not blindly submit a dossier page to Trellis.",
+        "It follows the node's decision and creates a cleaner source when the existing photos are not enough."
+      ]
+    },
+    {
+      "source": "agent-skill",
+      "target": "hapa-avatar-3d-node",
+      "layer": "DATA",
+      "label": "A clean Trellis source image and manifest are staged.",
+      "explanation": [
+        "The staged image is normalized to a square clean-background source.",
+        "The manifest records the avatar id, selected source image, crop method, hashes, and recommended Trellis payload."
+      ]
+    },
+    {
+      "source": "hapa-avatar-3d-node",
+      "target": "hapa-trellis",
+      "layer": "API",
+      "label": "The avatar 3D queue submits a Trellis generate.3d_asset command.",
+      "explanation": [
+        "Trellis owns long-running image-to-3D generation.",
+        "The avatar node hands it a prepared source image plus provenance instead of raw sheets."
+      ]
+    },
+    {
+      "source": "hapa-trellis",
+      "target": "hapa-card-layer",
+      "layer": "DATA",
+      "label": "Trellis validates the model and mints a provenance-bearing 3D asset card.",
+      "explanation": [
+        "The output model can be traced back through task, manifest, prepared image, and original avatar record.",
+        "That record chain lets later Hapa surfaces distinguish direct crops from generated bridge images."
+      ]
+    }
+  ],
+  "card": {
+    "verb": "EMBODY",
+    "type": "Avatar Asset Pipeline",
+    "rank": "Rare",
+    "grade": "A",
+    "description": "Converts Hapa avatar character sheets into Trellis-ready source images and queued 3D asset jobs.",
+    "effect": "Produces a staged source image, manifest, Trellis task, and generated model card when the engine is ready.",
+    "risk": "Bad source views can produce low-quality meshes; the node blocks weak cases and asks for a generated full-body source instead.",
+    "stats": {
+      "impact": 9,
+      "reliability": 7,
+      "complexity": 7,
+      "cost": 6,
+      "speed": 5,
+      "teaching": 9
+    }
+  }
+}

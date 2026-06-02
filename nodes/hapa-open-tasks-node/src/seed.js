@@ -89,7 +89,7 @@ export async function seedIfEmpty({ core, appendEvent }) {
         ref_id: uuidv4(),
         task_id: t1.task_id,
         kind: 'markdown',
-        path: '/Users/calderwong/Desktop/.Overwatch/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_PROTO.md',
+        path: '$HAPA_OVERWATCH_ROOT/CHECK_IN_2026-01-03_OPEN_TASKS_NODE_PROTO.md',
         label: 'Open Tasks Node prototype check-in',
         created_at: Date.now(),
         created_by: 'seed'

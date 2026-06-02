@@ -2,6 +2,9 @@ import React, { Suspense } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { CardData } from '../components/Card3DViewer';
 import { useNavigationHistory } from '../contexts/NavigationHistoryContext';
+import { useViewer3DStore } from '../components/Card3DViewer';
+import { MODE_CONFIG } from '../gravity/uiModes';
+import { useUiModeStore } from '../gravity/useUiModeStore';
 
 const Card3DViewer = React.lazy(() => import('../components/Card3DViewer/Card3DViewer').then((m) => ({ default: m.Card3DViewer })));
 
@@ -24,6 +27,13 @@ const Nexus: React.FC = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const navHistory = useNavigationHistory();
 
+    const uiMode = useUiModeStore((s) => s.mode);
+    const uiModeState = MODE_CONFIG[uiMode];
+
+    const viewMode = useViewer3DStore((s) => s.viewMode);
+    const viewerFocusedCardId = useViewer3DStore((s) => s.focusedCardId);
+    const resetView = useViewer3DStore((s) => s.resetView);
+
     const focusedCardId = searchParams.get('cardId') || undefined;
     const from = searchParams.get('from') || '/cards';
 
@@ -40,6 +50,31 @@ const Nexus: React.FC = () => {
     const searchQueryRef = React.useRef<string>('');
 
     const prefetchedCardIdsRef = React.useRef<Set<string>>(new Set());
+
+    const effectiveFocusedCardId = viewerFocusedCardId || focusedCardId || null;
+    const focusedCardName = React.useMemo(() => {
+        if (!effectiveFocusedCardId) return null;
+
+        const entry = indexEntries.find((e) => e.cardId === effectiveFocusedCardId);
+        if (entry?.name) return entry.name;
+
+        const record = cardRecords[effectiveFocusedCardId];
+        if (record && typeof record === 'object') {
+            const candidate = (record as any).name ?? (record as any).title ?? (record as any).displayName;
+            if (typeof candidate === 'string' && candidate.trim()) return candidate;
+        }
+
+        return null;
+    }, [cardRecords, effectiveFocusedCardId, indexEntries]);
+
+    const hudOpacity = React.useMemo(() => {
+        const o = uiModeState.panelOpacity;
+        if (typeof o !== 'number' || !Number.isFinite(o)) return 0.85;
+        return Math.min(0.95, Math.max(0.35, o));
+    }, [uiModeState.panelOpacity]);
+
+    const hudCompact = uiModeState.inputDensity === 'low';
+    const hudPaddingClass = hudCompact ? 'px-2 py-2' : uiModeState.inputDensity === 'high' ? 'px-3 py-3' : 'px-3 py-2.5';
 
     const mergeIndexEntries = React.useCallback((incoming: IndexEntry[]) => {
         if (!incoming || incoming.length === 0) return;
@@ -296,9 +331,6 @@ const Nexus: React.FC = () => {
         ensureCardRecord(cardId);
     }, [ensureCardRecord, from, location.search, setSearchParams]);
 
-    // When the user changes the search query inside the viewer, we want:
-    // 1) Immediate filter on loaded cards (handled inside Card3DViewer)
-    // 2) Background search that loads more matching entries over time.
     const handleViewerSearchChange = React.useCallback((q: string) => {
         searchQueryRef.current = q;
         startAsyncSearch(q);
@@ -345,18 +377,53 @@ const Nexus: React.FC = () => {
                 </div>
             </div>
         }>
-            <Card3DViewer
-                cards={cardsForViewer}
-                focusedCardId={focusedCardId}
-                onCardSelect={handleCardSelect}
-                onClose={handleClose}
-                onSearchQueryChange={handleViewerSearchChange}
-                isSearching={searchLoading}
-                onRequestMoreGlobal={() => {
-                    if (!indexHasMore) return;
-                    loadIndexPage({ reset: false });
-                }}
-            />
+            <>
+                <Card3DViewer
+                    cards={cardsForViewer}
+                    focusedCardId={focusedCardId}
+                    onCardSelect={handleCardSelect}
+                    onClose={handleClose}
+                    onSearchQueryChange={handleViewerSearchChange}
+                    isSearching={searchLoading}
+                    onRequestMoreGlobal={() => {
+                        if (!indexHasMore) return;
+                        loadIndexPage({ reset: false });
+                    }}
+                />
+
+                <div className="pointer-events-none fixed top-16 right-4 z-50">
+                    <div
+                        className={`pointer-events-auto flex items-center gap-3 rounded-xl border border-cyan-500/25 bg-gray-950/35 backdrop-blur-md shadow-[0_0_18px_rgba(34,211,238,0.10)] transition-opacity ${hudPaddingClass}`}
+                        style={{ opacity: hudOpacity }}
+                    >
+                        <div className="text-[10px] font-mono uppercase tracking-[0.22em] text-gray-300 flex items-center gap-2 max-w-[360px]">
+                            <span className="text-gray-500">FOCUS:</span>
+                            <span
+                                className="max-w-[220px] truncate text-cyan-200"
+                                title={focusedCardName || (effectiveFocusedCardId ? String(effectiveFocusedCardId) : undefined)}
+                            >
+                                {focusedCardName
+                                    ? focusedCardName
+                                    : effectiveFocusedCardId
+                                        ? `card:${String(effectiveFocusedCardId).slice(0, 8)}`
+                                        : 'unknown'}
+                            </span>
+                            <span className="text-gray-600">•</span>
+                            <span className="text-gray-500">VIEW:</span>
+                            <span className="text-gray-300">{viewMode}</span>
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={() => resetView()}
+                            className={`rounded-md border font-mono text-[10px] uppercase tracking-[0.22em] transition-all text-cyan-200 border-cyan-500/30 bg-gray-900/60 hover:bg-cyan-500/10 hover:border-cyan-300/50 ${hudCompact ? 'px-2 py-1' : 'px-3 py-1.5'}`}
+                            title="Reset View"
+                        >
+                            RESET VIEW
+                        </button>
+                    </div>
+                </div>
+            </>
         </Suspense>
     );
 };

@@ -3,17 +3,48 @@ import { promisify } from 'util';
 import { finished } from 'stream/promises';
 
 const streamPipeline = promisify(pipeline);
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as http from 'http';
 import * as https from 'https';
-import { spawn, ChildProcess } from 'child_process';
+import { pathToFileURL } from 'url';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
 import isDev from 'electron-is-dev';
 import Store from 'electron-store';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { initP2P, createCore, appendToCore, readCore, getCoreLength, getP2PStats, setStorageDir, getStorageDir } from './p2p';
 import { initPipeline } from './pipeline';
+import { initAtlasStore, getAtlasStore, upsertAtlasCardFromIndex } from './atlas';
+import { runAtlasAssetAnalysis } from './atlas-analysis';
+import { initCardImageQueue, type CardImageQueueProgress, type CardImageQueueStatus, type CardImageQueueTask } from './card-image-queue';
+import { initCardLoopQueue, type CardLoopQueueProgress, type CardLoopQueueProvider, type CardLoopQueueStatus, type CardLoopQueueTask } from './card-loop-queue';
+import {
+  estimateCardRate,
+  extractCardRatesFromRecord,
+  summarizeRateRecords,
+  withCardRate,
+  type HapaCardRateRecord,
+} from './card-rates';
+import { getHapaMediaNodeBaseUrl, getHapaMediaNodeToken, hapaMediaNodeDownloadAsset, hapaMediaNodeEnqueueImage, isHapaMediaNodeConfigured, type HapaMediaImageGenerationRequest, waitForHapaMediaNodeTask } from './hapa-media-node-client';
+import { getOverwatchFlow, listOverwatchFlows } from './overwatch-flows';
+import {
+  copyHapaLtxJobArtifact,
+  createHapaLtxErnieTurboImageJob,
+  createHapaLtxImageLoopJob,
+  getHapaLtxNodeBaseUrl,
+  getHapaLtxNodeToken,
+  HAPA_LTX_ERNIE_TURBO_MODEL,
+  HAPA_LTX_MEDIUM_VIDEO_MODEL,
+  isHapaLtxNodeConfigured,
+} from './hapa-ltx-node-client';
+import {
+  generateOpenRouterVeo31LoopVideo,
+  generateXaiGrokImagineLoopVideo,
+  OPENROUTER_VEO_31_MODEL,
+  XAI_GROK_IMAGINE_VIDEO_MODEL,
+} from './external-loop-video-providers';
 import { thorsHammaManager } from './thors-hamma';
 import { startHapaDebugApi, type HapaDebugApiHandle } from './hapa-debug-api';
 import { getDiagnosticsSnapshot } from './diagnostics';
@@ -33,11 +64,47 @@ import {
   getPersistence,
   emitCardEvent,
   emitCardDeleted,
+  buildCardIndexProjectionMetadata,
   getPersistenceMetaValue,
   setPersistenceMetaValue
 } from './persistence';
 
 const store: any = new Store();
+
+const buildProjectionEventPayloadFromIndexEntry = (parsed: any, fallbackId: string, now: string) => {
+  const metadata = buildCardIndexProjectionMetadata(parsed, fallbackId);
+  return {
+    id: fallbackId,
+    type: typeof parsed?.cardType === 'string' ? parsed.cardType : 'standard',
+    mediaKind:
+      typeof parsed?.mediaKind === 'string'
+        ? parsed.mediaKind
+        : typeof (metadata as any)?.mediaKind === 'string'
+          ? (metadata as any).mediaKind
+          : undefined,
+    name:
+      typeof parsed?.name === 'string'
+        ? parsed.name
+        : typeof (metadata as any)?.name === 'string'
+          ? (metadata as any).name
+          : undefined,
+    tier: typeof parsed?.tier === 'number' ? parsed.tier : undefined,
+    hellweekRunId: typeof parsed?.runId === 'string' ? parsed.runId : undefined,
+    parentId:
+      typeof parsed?.parentCardId === 'string'
+        ? parsed.parentCardId
+        : typeof (metadata as any)?.parentCardId === 'string'
+          ? (metadata as any).parentCardId
+          : undefined,
+    createdAt:
+      typeof parsed?.createdAt === 'string'
+        ? parsed.createdAt
+        : typeof (metadata as any)?.createdAt === 'string'
+          ? (metadata as any).createdAt
+          : now,
+    metadata,
+  };
+};
 
 let mainWindow: BrowserWindow | null = null;
 let splashWindow: BrowserWindow | null = null;
@@ -135,26 +202,7 @@ if (!gotTheLock) {
           } else {
             batch.push({
               type: 'CARD_CREATED',
-              payload: {
-                id,
-                type: typeof parsed.cardType === 'string' ? parsed.cardType : 'standard',
-                mediaKind: typeof parsed.mediaKind === 'string' ? parsed.mediaKind : undefined,
-                name: typeof parsed.name === 'string' ? parsed.name : undefined,
-                tier: typeof parsed.tier === 'number' ? parsed.tier : undefined,
-                hellweekRunId: typeof parsed.runId === 'string' ? parsed.runId : undefined,
-                parentId: typeof parsed.parentCardId === 'string' ? parsed.parentCardId : undefined,
-                createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : now,
-                metadata: {
-                  coreName: typeof parsed.coreName === 'string' ? parsed.coreName : id,
-                  thumbnail: typeof parsed.thumbnail === 'string' ? parsed.thumbnail : undefined,
-                  mediaLocalPath: typeof parsed.mediaLocalPath === 'string' ? parsed.mediaLocalPath : undefined,
-                  parentCardId: typeof parsed.parentCardId === 'string' ? parsed.parentCardId : undefined,
-                  mediaKind: typeof parsed.mediaKind === 'string' ? parsed.mediaKind : undefined,
-                  name: typeof parsed.name === 'string' ? parsed.name : undefined,
-                  createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : undefined,
-                  updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
-                },
-              },
+              payload: buildProjectionEventPayloadFromIndexEntry(parsed, id, now),
               timestamp: now,
             });
           }
@@ -247,6 +295,13 @@ interface ImageGenSettings {
 interface PipelineSettings {
   thorThrottleMs: number;  // Delay between chunk processing (ms)
   mediaThrottleMs: number; // Delay between image generations (ms)
+  llmProvider?: 'cloud-auto' | 'local-mtplx-qwen36';
+  thorModel?: 'fast-llm' | 'smart-llm';
+  imageProvider?: 'hapa-ltx' | 'openai-image' | 'hapa-media';
+  videoLoopProvider?: 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1' | 'hapa-ltx-and-sora-2';
+  openAIImageModel?: string;
+  localLlmModel?: string;
+  localLlmEndpoint?: string;
 }
 
 interface NexusSettings {
@@ -296,6 +351,189 @@ const getLatestCoreRecord = async (coreName: string): Promise<any | null> => {
   } catch {
     return null;
   }
+};
+
+const getCardRateLedgerInternal = async (
+  options?: {
+    limit?: number;
+    cardIds?: string[];
+    includeRecords?: boolean;
+  },
+) => {
+  const requestedLimit = typeof options?.limit === 'number' && options.limit > 0 ? Math.floor(options.limit) : 1000;
+  const limit = Math.max(1, Math.min(requestedLimit, 5000));
+  const includeRecords = options?.includeRecords !== false;
+  const explicitCardIds = Array.isArray(options?.cardIds)
+    ? Array.from(new Set(options.cardIds.map((id) => String(id || '').trim()).filter(Boolean))).slice(0, limit)
+    : [];
+
+  const candidates: Array<{ cardId: string; coreName: string; indexEntry?: any }> = [];
+  const seenCards = new Set<string>();
+
+  if (explicitCardIds.length > 0) {
+    for (const cardId of explicitCardIds) {
+      candidates.push({ cardId, coreName: cardId });
+      seenCards.add(cardId);
+    }
+  } else {
+    const windowSize = Math.max(limit * 4, 500);
+    const records = await readCore(CARD_LIBRARY_CORE_NAME, { reverse: true, limit: windowSize }).catch(() => []);
+    for (const raw of records || []) {
+      if (candidates.length >= limit) break;
+      if (!raw || typeof raw !== 'string') continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed?.type && parsed.type !== 'card-index') continue;
+        const cardId = String(parsed?.cardId || parsed?.id || parsed?.coreName || '').trim();
+        if (!cardId || seenCards.has(cardId)) continue;
+        seenCards.add(cardId);
+        if (parsed?.deleted === true || parsed?.isDeleted === true || parsed?.status === 'deleted') continue;
+        candidates.push({
+          cardId,
+          coreName: String(parsed?.coreName || cardId).trim(),
+          indexEntry: parsed,
+        });
+      } catch {
+        // ignore malformed historical index rows
+      }
+    }
+  }
+
+  const ratesById = new Map<string, HapaCardRateRecord>();
+  const recordsByCardId: Record<string, any> = {};
+
+  for (const candidate of candidates) {
+    const pushRates = (record: any) => {
+      const rates = extractCardRatesFromRecord(record);
+      for (const rate of rates) {
+        const rateId = rate.rateId || `${candidate.cardId}:${rate.task}:${rate.generatedAt}`;
+        ratesById.set(rateId, { ...rate, cardId: rate.cardId || candidate.cardId });
+      }
+    };
+
+    pushRates(candidate.indexEntry);
+    pushRates(candidate.indexEntry?.cardRecord);
+
+    const latest = await getLatestCoreRecord(candidate.coreName || candidate.cardId);
+    if (latest) {
+      pushRates(latest);
+      if (includeRecords) recordsByCardId[candidate.cardId] = latest;
+    }
+  }
+
+  const rates = Array.from(ratesById.values()).sort((a, b) => String(b.generatedAt || '').localeCompare(String(a.generatedAt || '')));
+  const summary = summarizeRateRecords(rates);
+  return {
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    scannedCards: candidates.length,
+    rateCount: rates.length,
+    summary,
+    rates: includeRecords ? rates : undefined,
+    recordsByCardId: includeRecords ? recordsByCardId : undefined,
+  };
+};
+
+const attachMissingCardRatesInternal = async (
+  options?: {
+    limit?: number;
+    dryRun?: boolean;
+  },
+) => {
+  const requestedLimit = typeof options?.limit === 'number' && options.limit > 0 ? Math.floor(options.limit) : 250;
+  const limit = Math.max(1, Math.min(requestedLimit, 2000));
+  const dryRun = options?.dryRun !== false;
+  const records = await readCore(CARD_LIBRARY_CORE_NAME, { reverse: true, limit: Math.max(limit * 4, 500) }).catch(() => []);
+  const candidates: Array<{ cardId: string; coreName: string; indexEntry?: any }> = [];
+  const seen = new Set<string>();
+
+  for (const raw of records || []) {
+    if (candidates.length >= limit) break;
+    if (!raw || typeof raw !== 'string') continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.type && parsed.type !== 'card-index') continue;
+      const cardId = String(parsed?.cardId || parsed?.id || parsed?.coreName || '').trim();
+      if (!cardId || seen.has(cardId)) continue;
+      seen.add(cardId);
+      if (parsed?.deleted === true || parsed?.isDeleted === true || parsed?.status === 'deleted') continue;
+      candidates.push({
+        cardId,
+        coreName: String(parsed?.coreName || cardId).trim(),
+        indexEntry: parsed,
+      });
+    } catch {
+      // ignore malformed historical index rows
+    }
+  }
+
+  let attached = 0;
+  let skippedExisting = 0;
+  let skippedNoInference = 0;
+  const samples: any[] = [];
+
+  for (const candidate of candidates) {
+    const latest = await getLatestCoreRecord(candidate.coreName || candidate.cardId);
+    if (!latest || typeof latest !== 'object') {
+      skippedNoInference += 1;
+      continue;
+    }
+    if (Array.isArray(latest.rates) && latest.rates.some((rate: any) => rate?.type === 'hapa-card-rate')) {
+      skippedExisting += 1;
+      continue;
+    }
+    const inferredRates = extractCardRatesFromRecord(latest);
+    if (!inferredRates.length) {
+      skippedNoInference += 1;
+      continue;
+    }
+    const nextRecord = {
+      ...latest,
+      updatedAt: new Date().toISOString(),
+      rates: inferredRates,
+      rateSummary: summarizeRateRecords(inferredRates),
+    };
+    attached += 1;
+    if (samples.length < 10) {
+      samples.push({
+        cardId: candidate.cardId,
+        coreName: candidate.coreName,
+        rates: inferredRates.map((rate) => ({
+          task: rate.task,
+          provider: rate.provider,
+          model: rate.model,
+          costUsd: rate.costUsd,
+          status: rate.status,
+        })),
+      });
+    }
+    if (dryRun) continue;
+
+    await appendToCore(candidate.coreName || candidate.cardId, JSON.stringify(nextRecord));
+    if (candidate.indexEntry) {
+      await appendToCore(
+        CARD_LIBRARY_CORE_NAME,
+        JSON.stringify({
+          ...candidate.indexEntry,
+          updatedAt: nextRecord.updatedAt,
+          rates: inferredRates,
+          rateSummary: nextRecord.rateSummary,
+          cardRecord: nextRecord,
+        }),
+      );
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun,
+    scannedCards: candidates.length,
+    attachable: attached,
+    attached: dryRun ? 0 : attached,
+    skippedExisting,
+    skippedNoInference,
+    samples,
+  };
 };
 
 const ensureWormholeIngestSetExists = async (): Promise<{ setId: string; setName: string }> => {
@@ -503,6 +741,53 @@ interface LocalVisionStatusInternal {
   port?: number;
   model?: string;
   lastError?: string;
+}
+
+type CardImageProvider = 'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media';
+type LoopVideoProvider = 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
+
+interface GenerateImageCardContextInput {
+  name: string;
+  mediaKind?: string;
+  text?: string;
+  tags?: string[];
+  messageContent?: string;
+  image?: string;
+  mimeType?: string;
+}
+
+interface GenerateImageSeriesContextInput {
+  imageNumber: number;
+  previousPrompt?: string;
+  previousImagePath?: string;
+}
+
+interface GenerateImageForCardPayload {
+  cardContext: GenerateImageCardContextInput;
+  seriesContext?: GenerateImageSeriesContextInput;
+  provider?: CardImageProvider;
+}
+
+interface GenerateImageForCardResult {
+  success: true;
+  localPath: string;
+  mimeType: string;
+  craftedPrompt: string;
+  provider: CardImageProvider;
+  model?: string;
+  rate?: HapaCardRateRecord;
+  telemetry?: QueueOutputTelemetryInternal;
+}
+
+interface QueueOutputTelemetryInternal {
+  modelPath?: string;
+  provider?: string;
+  costUsd?: number;
+  costCurrency?: string;
+  costNote?: string;
+  durationMs?: number;
+  startedAt?: string;
+  completedAt?: string;
 }
 
 interface GeminiRequestLogEntry {
@@ -955,7 +1240,7 @@ const startVisionServerInternal = async (): Promise<LocalVisionStatusInternal> =
       : path.join(process.resourcesPath, 'python/server.py'); // Assuming we package it here for prod
 
     // If running in dev but accessing via 'electron', __dirname might be dist-electron
-    // We need to reliably find the python folder. 
+    // We need to reliably find the python folder.
     // In dev: root/python/server.py
     // In prod: resources/python/server.py
 
@@ -1040,6 +1325,1435 @@ const stopVisionServerInternal = (): LocalVisionStatusInternal => {
   visionProcess = null;
   visionStatus = { ...visionStatus, running: false };
   return getLocalVisionStatusInternal();
+};
+
+let hapaMediaNodeProcess: ChildProcess | null = null;
+let hapaMediaNodeLastError: string | undefined;
+let hapaMediaNodeStartPromise: Promise<void> | null = null;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const checkHapaMediaNodeHealthInternal = async (): Promise<boolean> => {
+  const baseUrl = getHapaMediaNodeBaseUrl();
+  try {
+    const response = await fetch(`${baseUrl}/health`, { method: 'GET' });
+    if (!response.ok) return false;
+    const data = await response.json().catch(() => null);
+    return data?.ok === true;
+  } catch {
+    return false;
+  }
+};
+
+const getHapaMediaNodeLaunchConfigInternal = () => {
+  const baseUrl = getHapaMediaNodeBaseUrl();
+  const parsed = new URL(baseUrl);
+  const hostname = String(parsed.hostname || '').trim() || '127.0.0.1';
+  if (hostname !== '127.0.0.1' && hostname !== 'localhost') {
+    throw new Error(`Auto-launch only supports local Hapa Media Node hosts. Current host: ${hostname}`);
+  }
+
+  const installDir = path.join(os.homedir(), 'hapa-mlx-station');
+  const port = Number.parseInt(parsed.port || '8723', 10);
+  const safePort = Number.isFinite(port) && port > 0 ? port : 8723;
+  const token = getHapaMediaNodeToken();
+  const pythonCandidates = [
+    path.join(installDir, '.venv', 'bin', 'python3'),
+    path.join(installDir, '.venv', 'bin', 'python'),
+  ];
+  const pythonPath = pythonCandidates.find((candidate) => fs.existsSync(candidate)) || 'python3';
+
+  return {
+    installDir,
+    pythonPath,
+    host: hostname,
+    port: safePort,
+    token,
+  };
+};
+
+const ensureHapaMediaNodeRunningInternal = async (): Promise<void> => {
+  if (await checkHapaMediaNodeHealthInternal()) return;
+  if (hapaMediaNodeStartPromise) {
+    await hapaMediaNodeStartPromise;
+    return;
+  }
+
+  hapaMediaNodeStartPromise = (async () => {
+    if (await checkHapaMediaNodeHealthInternal()) return;
+
+    const launch = getHapaMediaNodeLaunchConfigInternal();
+    const moduleEntry = path.join(launch.installDir, 'hapa_media_node', '__main__.py');
+    if (!fs.existsSync(moduleEntry)) {
+      throw new Error(`Hapa Media Node install not found at ${launch.installDir}`);
+    }
+
+    if (!hapaMediaNodeProcess || hapaMediaNodeProcess.killed || hapaMediaNodeProcess.exitCode !== null) {
+      console.log('[HapaMedia] Auto-starting local Hapa Media Node', {
+        host: launch.host,
+        port: launch.port,
+        installDir: launch.installDir,
+        pythonPath: launch.pythonPath,
+      });
+
+      const child = spawn(
+        launch.pythonPath,
+        ['-m', 'hapa_media_node', 'serve', '--host', launch.host, '--port', String(launch.port), '--token', launch.token],
+        {
+          cwd: launch.installDir,
+          detached: false,
+          stdio: 'pipe',
+          env: {
+            ...process.env,
+            PYTHONUNBUFFERED: '1',
+            HAPA_MEDIA_NODE_HOST: launch.host,
+            HAPA_MEDIA_NODE_PORT: String(launch.port),
+            HAPA_MEDIA_NODE_TOKEN: launch.token,
+          },
+        },
+      );
+
+      hapaMediaNodeProcess = child;
+      hapaMediaNodeLastError = undefined;
+
+      if (child.stdout) {
+        child.stdout.on('data', (data) => {
+          console.log(`[HapaMedia]: ${data.toString().trim()}`);
+        });
+      }
+      if (child.stderr) {
+        child.stderr.on('data', (data) => {
+          console.error(`[HapaMedia Err]: ${data.toString().trim()}`);
+        });
+      }
+
+      child.on('exit', (code, signal) => {
+        hapaMediaNodeProcess = null;
+        hapaMediaNodeLastError =
+          code && code !== 0
+            ? `Hapa Media Node exited with code ${code}${signal ? ` (signal ${signal})` : ''}`
+            : hapaMediaNodeLastError;
+      });
+
+      child.on('error', (err) => {
+        hapaMediaNodeProcess = null;
+        hapaMediaNodeLastError = err.message;
+      });
+    }
+
+    const start = Date.now();
+    while (Date.now() - start < 60_000) {
+      if (await checkHapaMediaNodeHealthInternal()) return;
+      if (hapaMediaNodeProcess && hapaMediaNodeProcess.exitCode !== null) break;
+      await sleep(750);
+    }
+
+    throw new Error(hapaMediaNodeLastError || 'Hapa Media Node did not become healthy after auto-start.');
+  })();
+
+  try {
+    await hapaMediaNodeStartPromise;
+  } finally {
+    hapaMediaNodeStartPromise = null;
+  }
+};
+
+type HapaMasterNodeKind = 'app' | 'service' | 'workspace';
+type HapaMasterNodeStatus = 'running' | 'offline' | 'unknown' | 'error';
+type HapaMasterControlKind = 'llama' | 'vision' | 'hapa-media';
+type HapaMasterControlAction = 'start' | 'stop' | 'restart';
+
+interface HapaMasterNodeIconSet {
+  slug: string;
+  label?: string;
+  type?: string;
+  sourcePath?: string;
+  wikiCard?: string | null;
+  glyph: string;
+  badge: string;
+  card: string;
+}
+
+interface HapaMasterNodeDefinition {
+  id: string;
+  label: string;
+  kind: HapaMasterNodeKind;
+  category: string;
+  description: string;
+  icon: string;
+  iconKey?: string;
+  thumbnail?: string;
+  iconSet?: HapaMasterNodeIconSet;
+  route?: string;
+  baseUrl?: string;
+  uiUrl?: string;
+  healthPath?: string;
+  repoPath?: string;
+  control?: HapaMasterControlKind;
+  configured?: boolean;
+  launch?: HapaMasterLaunchDefinition;
+}
+
+interface HapaMasterLaunchDefinition {
+  command: string;
+  args: string[];
+  cwd: string;
+  env?: Record<string, string>;
+  waitHealthMs?: number;
+}
+
+interface HapaMasterManagedProcess {
+  process: ChildProcess;
+  startedAt: string;
+  command: string;
+  lastError?: string;
+  logs: string[];
+}
+
+const hapaMasterManagedProcesses = new Map<string, HapaMasterManagedProcess>();
+
+const normalizeHapaRoute = (route?: string) => {
+  const value = String(route || '/').trim();
+  if (!value || value === '/') return '/';
+  return value.startsWith('/') ? value : `/${value}`;
+};
+
+const getRendererDevBaseUrl = () =>
+  process.env.VITE_DEV_SERVER_URL ||
+  process.env.ELECTRON_RENDERER_URL ||
+  'http://localhost:5173';
+
+const getHapaPreloadPath = () => path.join(__dirname, 'preload.js');
+const getHapaWebviewPreloadUrl = () => pathToFileURL(getHapaPreloadPath()).toString();
+
+const getRendererRouteUrl = (route?: string) => {
+  const normalized = normalizeHapaRoute(route);
+  if (isDev) {
+    return `${getRendererDevBaseUrl()}#${normalized}`;
+  }
+
+  const indexPath = path.join(__dirname, '../dist-renderer/index.html');
+  return `${pathToFileURL(indexPath).toString()}#${normalized}`;
+};
+
+const getRendererPublicAssetUrl = (assetPath: string) => {
+  const clean = String(assetPath || '').replace(/^\/+/, '');
+  if (isDev) return `${getRendererDevBaseUrl().replace(/\/+$/, '')}/${clean}`;
+  const distPath = path.join(__dirname, '../dist-renderer', clean);
+  if (fs.existsSync(distPath)) return pathToFileURL(distPath).toString();
+  return pathToFileURL(path.join(__dirname, '../public', clean)).toString();
+};
+
+const normalizeHapaNodeIconKey = (value?: string) =>
+  String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['"`]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+
+const HAPA_MASTER_NODE_ICON_ALIASES = new Map<string, string>([
+  ['app-chat', 'hapa-chat-app'],
+  ['app-prototypes', 'hapa-dev-proto'],
+  ['app-atlas', 'hapa-node-registry'],
+  ['app-forge', 'hapa-anvil-node'],
+  ['app-thors-hamma', 'wormhole-ingestion-node'],
+  ['app-card-library', 'card-library-node'],
+  ['app-nexus', 'silicon-nexus-node'],
+  ['app-wormhole', 'wormhole-ingestion-node'],
+  ['app-wiki', 'hapa-worldbuilding-wiki'],
+  ['app-node-flows', 'node-graph-v2'],
+  ['app-pipeline', 'media-generation-node'],
+  ['app-flow-forger', 'node-graph-v2'],
+  ['app-revid-media', 'hapa-video-generation-node'],
+  ['app-operator', 'overwatch-node'],
+  ['local-llama', 'hapa-llada-node'],
+  ['local-vision', 'media-generation-node'],
+  ['hapa-media-node', 'hapa-mlx-station'],
+  ['hapa-media-hub', 'hapa-mlx-station'],
+]);
+
+let hapaNodeIconIndexCache: { byKey: Map<string, any>; manifestPath?: string } | null = null;
+
+const getHapaNodeIconIndex = () => {
+  if (hapaNodeIconIndexCache) return hapaNodeIconIndexCache;
+  const manifestCandidates = [
+    path.join(__dirname, '../public/hapa-node-icons/index.json'),
+    path.join(process.cwd(), 'public/hapa-node-icons/index.json'),
+    path.join(__dirname, '../dist-renderer/hapa-node-icons/index.json'),
+    path.join(os.homedir(), 'Desktop', 'hapa', 'site', 'generated', 'node-icons', 'index.json'),
+  ];
+  const manifestPath = manifestCandidates.find(candidate => fs.existsSync(candidate));
+  const byKey = new Map<string, any>();
+  if (manifestPath) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      const records = Array.isArray(manifest.nodes) ? manifest.nodes : [];
+      const setKey = (value: string, record: any) => {
+        const key = normalizeHapaNodeIconKey(value);
+        if (key && !byKey.has(key)) byKey.set(key, record);
+      };
+      for (const record of records) {
+        [record.slug, record.id, record.label].filter(Boolean).forEach(value => setKey(value, record));
+      }
+      for (const record of records) {
+        [
+          record.source_path,
+          path.basename(record.source_path || '', path.extname(record.source_path || '')),
+        ].filter(Boolean).forEach(value => setKey(value, record));
+      }
+    } catch (error) {
+      console.warn('[HapaMaster] Could not read node icon manifest:', error);
+    }
+  }
+  hapaNodeIconIndexCache = { byKey, manifestPath };
+  return hapaNodeIconIndexCache;
+};
+
+const getHapaMasterNodeIconSet = (definition: HapaMasterNodeDefinition): HapaMasterNodeIconSet | undefined => {
+  const index = getHapaNodeIconIndex();
+  const candidates = [
+    definition.iconKey,
+    HAPA_MASTER_NODE_ICON_ALIASES.get(definition.id),
+    definition.id,
+    definition.label,
+    definition.repoPath ? path.basename(definition.repoPath) : undefined,
+  ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+  const record = candidates.map(normalizeHapaNodeIconKey).map(key => index.byKey.get(key)).find(Boolean);
+  if (!record?.slug) return undefined;
+  return {
+    slug: record.slug,
+    label: record.label,
+    type: record.type || record.node_type,
+    sourcePath: record.source_path,
+    wikiCard: record.wiki?.card_record || record.wiki_paths?.card_record || null,
+    glyph: getRendererPublicAssetUrl(`hapa-node-icons/${record.slug}/glyph.svg`),
+    badge: getRendererPublicAssetUrl(`hapa-node-icons/${record.slug}/badge.svg`),
+    card: getRendererPublicAssetUrl(`hapa-node-icons/${record.slug}/card.svg`),
+  };
+};
+
+const withHapaMasterNodeIcon = (definition: HapaMasterNodeDefinition): HapaMasterNodeDefinition => {
+  const iconSet = getHapaMasterNodeIconSet(definition);
+  return iconSet ? { ...definition, iconSet, thumbnail: iconSet.badge } : definition;
+};
+
+const loadHapaRouteInWindow = async (win: BrowserWindow, route?: string) => {
+  const normalized = normalizeHapaRoute(route);
+  if (isDev) {
+    await win.loadURL(getRendererRouteUrl(normalized));
+    return;
+  }
+
+  const hash = normalized === '/' ? undefined : normalized.replace(/^\//, '');
+  await win.loadFile(path.join(__dirname, '../dist-renderer/index.html'), hash ? { hash } : undefined);
+};
+
+const getOverwatchRoot = () => {
+  const candidates = [
+    process.env.HAPA_OVERWATCH_ROOT,
+    path.join(os.homedir(), 'Desktop', '.Overwatch'),
+    path.join(process.cwd(), '.Overwatch'),
+    path.join(process.cwd(), 'overwatch'),
+  ].filter((candidate): candidate is string => typeof candidate === 'string' && candidate.trim().length > 0);
+
+  const found = candidates.find((candidate) => {
+    try {
+      return fs.existsSync(candidate) && fs.statSync(candidate).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+
+  return found || candidates[0] || path.join(os.homedir(), 'Desktop', '.Overwatch');
+};
+
+const getAtlasDefaultRoots = () => {
+  const roots = [
+    path.join(app.getPath('userData'), 'wormhole'),
+    path.join(app.getPath('userData'), 'card-images'),
+    path.join(app.getPath('userData'), 'card-videos'),
+    path.join(process.cwd(), 'docs'),
+    path.join(process.cwd(), 'public'),
+    path.join(os.homedir(), 'Desktop', 'Hapa_Worldbuilding_Wiki'),
+    path.join(os.homedir(), 'Desktop', '.Overwatch'),
+  ];
+
+  return roots.filter((root, index, arr) => {
+    if (arr.indexOf(root) !== index) return false;
+    try {
+      return fs.existsSync(root) && fs.statSync(root).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+};
+
+const reconcileAtlasCardLibraryInternal = async (options: { limit?: number } = {}) => {
+  const store = await initAtlasStore();
+  if (!store || !store.isReady()) {
+    return { ok: false, error: 'atlas_not_ready', indexed: 0, totalBlocks: 0 };
+  }
+
+  const limit = typeof options.limit === 'number' && options.limit > 0 ? Math.floor(options.limit) : Infinity;
+  const len = await getCoreLength(CARD_LIBRARY_CORE_NAME).catch(() => 0);
+  const end = typeof len === 'number' ? len : 0;
+  const CHUNK_BLOCKS = 500;
+  let indexed = 0;
+  let totalBlocks = 0;
+
+  for (let cursor = 0; cursor < end && indexed < limit; cursor += CHUNK_BLOCKS) {
+    const chunkEnd = Math.min(end, cursor + CHUNK_BLOCKS);
+    const blocks = await readCore(CARD_LIBRARY_CORE_NAME, { start: cursor, end: chunkEnd }).catch(() => []);
+    if (!Array.isArray(blocks)) continue;
+    totalBlocks += blocks.length;
+
+    for (let i = 0; i < blocks.length && indexed < limit; i += 1) {
+      const raw = blocks[i];
+      if (!raw || typeof raw !== 'string') continue;
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+      if (!parsed) continue;
+      const recordType = typeof parsed.type === 'string' ? parsed.type.trim() : '';
+      if (recordType && recordType !== 'card-index') continue;
+      if (!recordType && !parsed.cardId && !parsed.coreName) continue;
+      store.upsertCardFromIndex(parsed, cursor + i);
+      indexed += 1;
+    }
+  }
+
+  return { ok: true, indexed, totalBlocks, cardLibraryLength: end };
+};
+
+const getPythonForRepo = (repoPath: string) => {
+  const candidates = [
+    path.join(repoPath, '.venv', 'bin', 'python'),
+    path.join(repoPath, '.venv', 'bin', 'python3'),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) || 'python3';
+};
+
+const getNpmCommand = () => process.env.npm_execpath || 'npm';
+
+const appendManagedProcessLog = (entry: HapaMasterManagedProcess, chunk: any) => {
+  const text = Buffer.isBuffer(chunk) ? chunk.toString('utf-8') : String(chunk || '');
+  if (!text.trim()) return;
+  entry.logs.push(text.trim().slice(0, 2000));
+  if (entry.logs.length > 50) entry.logs.splice(0, entry.logs.length - 50);
+};
+
+const isProcessPidAlive = (pid?: number) => {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isManagedProcessRunning = (entry?: HapaMasterManagedProcess) =>
+  !!entry &&
+  !!entry.process &&
+  !entry.process.killed &&
+  entry.process.exitCode === null &&
+  isProcessPidAlive(entry.process.pid);
+
+const waitForManagedProcessExit = async (entry: HapaMasterManagedProcess, timeoutMs = 3000) => {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    if (!isManagedProcessRunning(entry)) return true;
+    await sleep(100);
+  }
+  return !isManagedProcessRunning(entry);
+};
+
+const signalManagedProcessGroup = (entry: HapaMasterManagedProcess, signal: NodeJS.Signals) => {
+  if (!entry.process.pid) return false;
+  try {
+    process.kill(-entry.process.pid, signal);
+    return true;
+  } catch {
+    try {
+      return entry.process.kill(signal);
+    } catch {
+      return false;
+    }
+  }
+};
+
+const getHapaMasterNodeDefinitions = (): HapaMasterNodeDefinition[] => {
+  const desktopDir = path.join(os.homedir(), 'Desktop');
+  const mediaStationDir = path.join(os.homedir(), 'hapa-mlx-station');
+  const telemetryDir = path.join(desktopDir, 'hapa-telemetry-node');
+  const keysDir = path.join(desktopDir, 'hapa-keys-node');
+  const openTasksDir = path.join(desktopDir, 'hapa-open-tasks-node');
+  const agentRegistryDir = path.join(desktopDir, 'hapa-agent-registry-node');
+  const avatarDir = path.join(desktopDir, 'hapa-avatar-node');
+  const luminastemDir = path.join(desktopDir, 'hapa-luminastem-station');
+  const loreDir = path.join(desktopDir, 'hapa-lore-node');
+  const lladaDir = path.join(desktopDir, 'hapa-llada-node');
+  const anvilDir = path.join(desktopDir, 'hapa-anvil-node');
+  const lanceDir = path.join(desktopDir, 'hapa-lance-node');
+  const janusDir = path.join(desktopDir, 'hapa-janus-world-node');
+  const cryptoDir = path.join(desktopDir, 'hapa-crypto-node');
+
+  return [
+    {
+      id: 'app-chat',
+      label: 'Chat',
+      kind: 'app',
+      category: 'Core App',
+      description: 'Primary Hapa conversation workspace.',
+      icon: 'chat',
+      route: '/',
+    },
+    {
+      id: 'app-prototypes',
+      label: 'Prototypes',
+      kind: 'app',
+      category: 'Creation',
+      description: 'Saved prototypes and generated app surfaces.',
+      icon: 'build',
+      route: '/prototypes',
+    },
+    {
+      id: 'app-atlas',
+      label: 'Hapa Atlas',
+      kind: 'app',
+      category: 'Operations',
+      description: 'Local source-of-truth inventory for cards, assets, documents, and context attributes.',
+      icon: 'storage',
+      route: '/atlas',
+    },
+    {
+      id: 'app-forge',
+      label: "Hapa's Forge",
+      kind: 'app',
+      category: 'Cards',
+      description: 'Card generation and enrichment workspace.',
+      icon: 'whatshot',
+      route: '/forge',
+    },
+    {
+      id: 'app-thors-hamma',
+      label: "Thor's Hamma",
+      kind: 'app',
+      category: 'Ingest',
+      description: 'URL and media intake surface.',
+      icon: 'satellite',
+      route: '/thors-hamma',
+    },
+    {
+      id: 'app-card-library',
+      label: 'Card Library',
+      kind: 'app',
+      category: 'Cards',
+      description: 'Canonical local card library.',
+      icon: 'photo-library',
+      route: '/cards',
+    },
+    {
+      id: 'app-nexus',
+      label: '3D Nexus',
+      kind: 'app',
+      category: 'Cards',
+      description: 'Paged card graph and visual browsing.',
+      icon: 'visibility',
+      route: '/nexus',
+    },
+    {
+      id: 'app-wormhole',
+      label: 'Wormhole',
+      kind: 'app',
+      category: 'Ingest',
+      description: 'Document, audio, and video ingestion pipeline.',
+      icon: 'cloud-download',
+      route: '/wormhole',
+    },
+    {
+      id: 'app-wiki',
+      label: 'Wiki',
+      kind: 'app',
+      category: 'Knowledge',
+      description: 'Worldbuilding wiki and persistence-backed knowledge view.',
+      icon: 'library-books',
+      route: '/wiki',
+    },
+    {
+      id: 'app-node-flows',
+      label: 'Node Flows',
+      kind: 'app',
+      category: 'Operations',
+      description: 'Overwatch flow maps for node and ecosystem wiring.',
+      icon: 'device-hub',
+      route: '/node-flows',
+    },
+    {
+      id: 'app-pipeline',
+      label: 'Hell Week',
+      kind: 'app',
+      category: 'Creation',
+      description: 'Batch card and media generation pipeline.',
+      icon: 'satellite',
+      route: '/pipeline',
+    },
+    {
+      id: 'app-flow-forger',
+      label: 'Flow Forger',
+      kind: 'app',
+      category: 'Creation',
+      description: 'Visual flow creation surface.',
+      icon: 'call-split',
+      route: '/flow',
+    },
+    {
+      id: 'app-revid-media',
+      label: 'Revid Media',
+      kind: 'app',
+      category: 'Media',
+      description: 'Remote media search and download workspace.',
+      icon: 'movie',
+      route: '/revid-media',
+    },
+    {
+      id: 'app-operator',
+      label: 'Operator',
+      kind: 'app',
+      category: 'Operations',
+      description: 'Operator reality panel and system status surface.',
+      icon: 'security',
+      route: '/operator',
+    },
+    {
+      id: 'local-llama',
+      label: 'Local Llama',
+      kind: 'service',
+      category: 'AI Runtime',
+      description: 'Local GGUF text model server managed by Hapa.',
+      icon: 'memory',
+      route: '/local-llama',
+      control: 'llama',
+    },
+    {
+      id: 'local-vision',
+      label: 'Local Vision',
+      kind: 'service',
+      category: 'AI Runtime',
+      description: 'Local image model server managed by Hapa.',
+      icon: 'visibility',
+      route: '/local-vision',
+      control: 'vision',
+    },
+    {
+      id: 'hapa-media-node',
+      label: 'Hapa Media Node',
+      kind: 'service',
+      category: 'Media Node',
+      description: 'MLX image generation node used by card media queues.',
+      icon: 'image',
+      baseUrl: getHapaMediaNodeBaseUrl(),
+      uiUrl: getHapaMediaNodeBaseUrl(),
+      healthPath: '/health',
+      repoPath: mediaStationDir,
+      control: 'hapa-media',
+      configured: isHapaMediaNodeConfigured(),
+    },
+    {
+      id: 'hapa-ltx-node',
+      label: 'Hapa LTX Node',
+      kind: 'service',
+      category: 'Media Node',
+      description: 'Local LTX image-loop and video generation node.',
+      icon: 'movie',
+      baseUrl: getHapaLtxNodeBaseUrl(),
+      uiUrl: getHapaLtxNodeBaseUrl(),
+      healthPath: '/health',
+      repoPath: path.join(desktopDir, 'hapa-ltx-node'),
+      configured: isHapaLtxNodeConfigured(),
+    },
+    {
+      id: 'hapa-media-hub',
+      label: 'Hapa Media Hub',
+      kind: 'service',
+      category: 'Media Node',
+      description: 'Router for multiple local media generation nodes.',
+      icon: 'router',
+      baseUrl: 'http://127.0.0.1:8726',
+      uiUrl: 'http://127.0.0.1:8726',
+      healthPath: '/health',
+      repoPath: mediaStationDir,
+      launch: {
+        command: getPythonForRepo(mediaStationDir),
+        args: ['-m', 'hapa_media_node', 'hub', '--host', '127.0.0.1', '--port', '8726'],
+        cwd: mediaStationDir,
+        env: {
+          HAPA_MEDIA_HUB_HOST: '127.0.0.1',
+          HAPA_MEDIA_HUB_PORT: '8726',
+          HAPA_MEDIA_HUB_NODES: JSON.stringify([
+            {
+              node_id: 'hapa-media-node',
+              base_url: getHapaMediaNodeBaseUrl(),
+              token: getHapaMediaNodeToken(),
+            },
+          ]),
+        },
+        waitHealthMs: 20_000,
+      },
+    },
+    {
+      id: 'hapa-telemetry-node',
+      label: 'Telemetry Node',
+      kind: 'service',
+      category: 'Operations',
+      description: 'Ecosystem telemetry, status, and node registry service.',
+      icon: 'show-chart',
+      baseUrl: 'http://127.0.0.1:8730',
+      uiUrl: 'http://127.0.0.1:8730',
+      healthPath: '/health',
+      repoPath: telemetryDir,
+      launch: {
+        command: getPythonForRepo(telemetryDir),
+        args: ['-m', 'hapa_telemetry_node', 'start', '--host', '127.0.0.1', '--port', '8730'],
+        cwd: telemetryDir,
+      },
+    },
+    {
+      id: 'hapa-keys-node',
+      label: 'Keys Node',
+      kind: 'service',
+      category: 'Security',
+      description: 'Local key storage and signing helper.',
+      icon: 'vpn-key',
+      baseUrl: 'http://127.0.0.1:8733',
+      uiUrl: 'http://127.0.0.1:8733',
+      healthPath: '/health',
+      repoPath: keysDir,
+      launch: {
+        command: getPythonForRepo(keysDir),
+        args: ['-m', 'hapa_keys_node', 'start', '--host', '127.0.0.1', '--port', '8733'],
+        cwd: keysDir,
+      },
+    },
+    {
+      id: 'hapa-open-tasks-node',
+      label: 'Open Tasks Node',
+      kind: 'service',
+      category: 'Operations',
+      description: 'Cross-node task board and Overwatch task source.',
+      icon: 'assignment',
+      baseUrl: 'http://127.0.0.1:8735',
+      uiUrl: 'http://127.0.0.1:8735',
+      healthPath: '/health',
+      repoPath: openTasksDir,
+      launch: {
+        command: getNpmCommand(),
+        args: ['start'],
+        cwd: openTasksDir,
+        env: { HAPA_OPEN_TASKS_HOST: '127.0.0.1', HAPA_OPEN_TASKS_PORT: '8735' },
+      },
+    },
+    {
+      id: 'hapa-agent-registry-node',
+      label: 'Agent Registry Node',
+      kind: 'service',
+      category: 'Operations',
+      description: 'Agent and port lease registry for the local Hapa mesh.',
+      icon: 'device-hub',
+      baseUrl: 'http://127.0.0.1:8737',
+      uiUrl: 'http://127.0.0.1:8737',
+      healthPath: '/health',
+      repoPath: agentRegistryDir,
+      launch: {
+        command: getNpmCommand(),
+        args: ['start'],
+        cwd: agentRegistryDir,
+        env: { HAPA_AGENT_REGISTRY_HOST: '127.0.0.1', HAPA_AGENT_REGISTRY_PORT: '8737' },
+      },
+    },
+    {
+      id: 'hapa-avatar-node',
+      label: 'Avatar Node',
+      kind: 'service',
+      category: 'Identity',
+      description: 'Avatar memory and identity node.',
+      icon: 'face',
+      baseUrl: 'http://127.0.0.1:8732',
+      uiUrl: 'http://127.0.0.1:8732',
+      healthPath: '/health',
+      repoPath: avatarDir,
+      launch: {
+        command: getPythonForRepo(avatarDir),
+        args: ['-m', 'hapa_avatar_node', 'serve'],
+        cwd: avatarDir,
+        env: { HAPA_AVATAR_NODE_HOST: '127.0.0.1', HAPA_AVATAR_NODE_PORT: '8732' },
+      },
+    },
+    {
+      id: 'hapa-luminastem-station',
+      label: 'Luminastem Station',
+      kind: 'service',
+      category: 'Creation',
+      description: 'Luminastem generation and station workflow node.',
+      icon: 'blur-on',
+      baseUrl: 'http://127.0.0.1:8739',
+      uiUrl: 'http://127.0.0.1:8739',
+      healthPath: '/health',
+      repoPath: luminastemDir,
+      launch: {
+        command: getPythonForRepo(luminastemDir),
+        args: ['-m', 'hapa_luminastem_node'],
+        cwd: luminastemDir,
+        env: { HAPA_LUMINASTEM_NODE_HOST: '127.0.0.1', HAPA_LUMINASTEM_NODE_PORT: '8739' },
+      },
+    },
+    {
+      id: 'hapa-lore-node',
+      label: 'Lore Node',
+      kind: 'service',
+      category: 'Knowledge',
+      description: 'Lore archive and worldbuilding service.',
+      icon: 'library-books',
+      baseUrl: 'http://127.0.0.1:8734',
+      uiUrl: 'http://127.0.0.1:8734',
+      healthPath: '/health',
+      repoPath: loreDir,
+      launch: {
+        command: getPythonForRepo(loreDir),
+        args: ['-m', 'hapa_lore_node'],
+        cwd: loreDir,
+        env: { HAPA_LORE_NODE_HOST: '127.0.0.1', HAPA_LORE_NODE_PORT: '8734' },
+      },
+    },
+    {
+      id: 'hapa-llada-node',
+      label: 'LLADA Node',
+      kind: 'service',
+      category: 'AI Runtime',
+      description: 'Local LLADA model UI and API node.',
+      icon: 'memory',
+      baseUrl: 'http://127.0.0.1:8085',
+      uiUrl: 'http://127.0.0.1:8085',
+      healthPath: '/health',
+      repoPath: lladaDir,
+      launch: {
+        command: getPythonForRepo(lladaDir),
+        args: ['-m', 'src.cli', 'serve', '--host', '127.0.0.1', '--port', '8085'],
+        cwd: lladaDir,
+        env: { PORT: '8085', HAPA_LLADA_NODE_HOST: '127.0.0.1' },
+        waitHealthMs: 20_000,
+      },
+    },
+    {
+      id: 'hapa-anvil-node',
+      label: 'Anvil Node',
+      kind: 'service',
+      category: 'Creation',
+      description: 'Tooling and build helper node.',
+      icon: 'build',
+      baseUrl: 'http://127.0.0.1:8738',
+      uiUrl: 'http://127.0.0.1:8738',
+      healthPath: '/health',
+      repoPath: anvilDir,
+      launch: {
+        command: getPythonForRepo(anvilDir),
+        args: ['-m', 'hapa_anvil_node', 'start', '--host', '127.0.0.1', '--port', '8738'],
+        cwd: anvilDir,
+      },
+    },
+    {
+      id: 'hapa-lance-node',
+      label: 'Lance Node',
+      kind: 'service',
+      category: 'Knowledge',
+      description: 'Vector/table storage node with local browser UI.',
+      icon: 'table-chart',
+      baseUrl: 'http://127.0.0.1:8741',
+      uiUrl: 'http://127.0.0.1:8741',
+      healthPath: '/health',
+      repoPath: lanceDir,
+      launch: {
+        command: getPythonForRepo(lanceDir),
+        args: ['-m', 'hapa_lance_node', 'start'],
+        cwd: lanceDir,
+        env: { HAPA_LANCE_HOST: '127.0.0.1', HAPA_LANCE_PORT: '8741' },
+      },
+    },
+    {
+      id: 'hapa-janus-world-node',
+      label: 'Janus World Node',
+      kind: 'service',
+      category: 'Knowledge',
+      description: 'Local world truth kernel with event-sourced SQLite state.',
+      icon: 'public',
+      baseUrl: 'http://127.0.0.1:8742',
+      uiUrl: 'http://127.0.0.1:8742',
+      healthPath: '/health',
+      repoPath: janusDir,
+      launch: {
+        command: getPythonForRepo(janusDir),
+        args: ['-m', 'hapa_janus_world_node', 'start', '--host', '127.0.0.1', '--port', '8742'],
+        cwd: janusDir,
+      },
+    },
+    {
+      id: 'hapa-crypto-node',
+      label: 'Crypto Node',
+      kind: 'service',
+      category: 'Security',
+      description: 'Local crypto, identity, and signing service.',
+      icon: 'enhanced-encryption',
+      baseUrl: 'http://127.0.0.1:8736',
+      uiUrl: 'http://127.0.0.1:8736',
+      healthPath: '/health',
+      repoPath: cryptoDir,
+      launch: {
+        command: path.join(cryptoDir, '.build', 'debug', 'hapa-crypto-node'),
+        args: ['serve', '--port', '8736', '--cwd', cryptoDir],
+        cwd: cryptoDir,
+      },
+    },
+  ].map(withHapaMasterNodeIcon);
+};
+
+const trimSlash = (value: string) => value.replace(/\/+$/, '');
+
+const parseMaybeJson = (text: string) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text.slice(0, 1000);
+  }
+};
+
+const probeHapaHttpHealth = async (baseUrl?: string, healthPath = '/health') => {
+  if (!baseUrl) return null;
+  const url = `${trimSlash(baseUrl)}${healthPath.startsWith('/') ? healthPath : `/${healthPath}`}`;
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 900);
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { accept: 'application/json, text/plain;q=0.8, */*;q=0.5' },
+    });
+    const text = await response.text().catch(() => '');
+    const body = text ? parseMaybeJson(text) : null;
+    return {
+      ok: response.ok,
+      alive: response.status < 500,
+      statusCode: response.status,
+      durationMs: Date.now() - startedAt,
+      url,
+      body,
+    };
+  } catch (error: any) {
+    return {
+      ok: false,
+      alive: false,
+      durationMs: Date.now() - startedAt,
+      url,
+      error: error?.name === 'AbortError' ? 'timeout' : error?.message || String(error),
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+const statRepoExists = (repoPath?: string) => {
+  if (!repoPath) return undefined;
+  try {
+    return fs.existsSync(repoPath);
+  } catch {
+    return false;
+  }
+};
+
+const waitForHapaMasterHealth = async (definition: HapaMasterNodeDefinition, timeoutMs: number) => {
+  const startedAt = Date.now();
+  let lastHealth: any = null;
+  while (Date.now() - startedAt < timeoutMs) {
+    lastHealth = await probeHapaHttpHealth(definition.baseUrl, definition.healthPath);
+    if (lastHealth?.ok || lastHealth?.alive) return lastHealth;
+    await sleep(500);
+  }
+  return lastHealth;
+};
+
+const startHapaMasterLaunchDefinition = async (definition: HapaMasterNodeDefinition) => {
+  const launch = definition.launch;
+  if (!launch) {
+    throw new Error(`${definition.label} does not have a launch command configured.`);
+  }
+
+  if (!fs.existsSync(launch.cwd)) {
+    throw new Error(`Launch directory is missing: ${launch.cwd}`);
+  }
+
+  if (path.isAbsolute(launch.command) && !fs.existsSync(launch.command)) {
+    throw new Error(`Launch command is missing: ${launch.command}`);
+  }
+
+  const existing = hapaMasterManagedProcesses.get(definition.id);
+  if (isManagedProcessRunning(existing)) {
+    return {
+      running: true,
+      pid: existing?.process.pid,
+      message: `${definition.label} is already managed by the master dashboard.`,
+    };
+  }
+
+  const healthBefore = await probeHapaHttpHealth(definition.baseUrl, definition.healthPath);
+  if (healthBefore?.ok || healthBefore?.alive) {
+    return {
+      running: true,
+      unmanaged: true,
+      health: healthBefore,
+      message: `${definition.label} is already responding.`,
+    };
+  }
+
+  const commandLine = [launch.command, ...launch.args].join(' ');
+  const child = spawn(launch.command, launch.args, {
+    cwd: launch.cwd,
+    env: {
+      ...process.env,
+      ...(launch.env || {}),
+      PYTHONUNBUFFERED: '1',
+    },
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const entry: HapaMasterManagedProcess = {
+    process: child,
+    startedAt: new Date().toISOString(),
+    command: commandLine,
+    logs: [],
+  };
+  hapaMasterManagedProcesses.set(definition.id, entry);
+
+  if (child.stdout) {
+    child.stdout.on('data', (chunk) => {
+      appendManagedProcessLog(entry, chunk);
+      console.log(`[HapaMaster:${definition.id}] ${Buffer.isBuffer(chunk) ? chunk.toString('utf-8').trim() : String(chunk).trim()}`);
+    });
+  }
+  if (child.stderr) {
+    child.stderr.on('data', (chunk) => {
+      appendManagedProcessLog(entry, chunk);
+      console.error(`[HapaMaster:${definition.id}:err] ${Buffer.isBuffer(chunk) ? chunk.toString('utf-8').trim() : String(chunk).trim()}`);
+    });
+  }
+
+  child.on('exit', (code, signal) => {
+    entry.lastError =
+      code && code !== 0
+        ? `${definition.label} exited with code ${code}${signal ? ` (${signal})` : ''}`
+        : entry.lastError;
+  });
+
+  child.on('error', (err) => {
+    entry.lastError = err.message;
+  });
+
+  const health = await waitForHapaMasterHealth(definition, launch.waitHealthMs || 12_000);
+  const running = Boolean(health?.ok || health?.alive);
+  if (!running && child.exitCode !== null) {
+    throw new Error(entry.lastError || `${definition.label} exited before becoming healthy.`);
+  }
+
+  return {
+    running,
+    pid: child.pid,
+    command: commandLine,
+    health,
+    logs: entry.logs.slice(-10),
+    message: running
+      ? `${definition.label} is responding.`
+      : `${definition.label} was launched, but health did not become ready yet.`,
+  };
+};
+
+const stopHapaMasterLaunchDefinition = async (definition: HapaMasterNodeDefinition) => {
+  const entry = hapaMasterManagedProcesses.get(definition.id);
+  if (!isManagedProcessRunning(entry)) {
+    return {
+      running: Boolean((await probeHapaHttpHealth(definition.baseUrl, definition.healthPath))?.alive),
+      unmanaged: true,
+      message: `${definition.label} is not managed by this dashboard session.`,
+    };
+  }
+
+  if (!entry) {
+    return {
+      running: Boolean((await probeHapaHttpHealth(definition.baseUrl, definition.healthPath))?.alive),
+      unmanaged: true,
+      message: `${definition.label} is not managed by this dashboard session.`,
+    };
+  }
+
+  signalManagedProcessGroup(entry, 'SIGTERM');
+  const exited = await waitForManagedProcessExit(entry, 3000);
+  if (!exited) {
+    signalManagedProcessGroup(entry, 'SIGKILL');
+    await waitForManagedProcessExit(entry, 1200);
+  }
+
+  const health = await probeHapaHttpHealth(definition.baseUrl, definition.healthPath);
+  const stillRunning = isManagedProcessRunning(entry) || Boolean(health?.alive);
+  if (!stillRunning) {
+    hapaMasterManagedProcesses.delete(definition.id);
+  }
+
+  return {
+    running: stillRunning,
+    pid: entry?.process.pid,
+    message: stillRunning ? `${definition.label} stop signal sent.` : `${definition.label} stopped.`,
+  };
+};
+
+const getHapaMasterControlledStatus = async (definition: HapaMasterNodeDefinition) => {
+  if (definition.control === 'llama') {
+    const settings = getLlamaSettingsInternal();
+    const status = getLlamaStatusInternal();
+    const baseUrl = `http://127.0.0.1:${status.port || settings.port || 8080}`;
+    return {
+      ...definition,
+      baseUrl,
+      uiUrl: baseUrl,
+      status: status.running ? 'running' : 'offline',
+      configured: Boolean(settings.serverPath && settings.defaultModel),
+      health: {
+        ok: status.running,
+        alive: status.running,
+        body: status,
+        error: status.lastError,
+      },
+      process: status.pid ? { pid: status.pid } : undefined,
+      capabilities: {
+        canStart: true,
+        canStop: true,
+        canRestart: true,
+        canSpawn: true,
+        canOpen: true,
+      },
+    };
+  }
+
+  if (definition.control === 'vision') {
+    const settings = getLocalVisionSettingsInternal();
+    const status = getLocalVisionStatusInternal();
+    const baseUrl = `http://127.0.0.1:${status.port || settings.port || 11435}`;
+    return {
+      ...definition,
+      baseUrl,
+      uiUrl: baseUrl,
+      status: status.running ? 'running' : 'offline',
+      configured: Boolean(settings.pythonPath),
+      health: {
+        ok: status.running,
+        alive: status.running,
+        body: status,
+        error: status.lastError,
+      },
+      process: status.pid ? { pid: status.pid } : undefined,
+      capabilities: {
+        canStart: true,
+        canStop: true,
+        canRestart: true,
+        canSpawn: true,
+        canOpen: true,
+      },
+    };
+  }
+
+  if (definition.control === 'hapa-media') {
+    const healthy = await checkHapaMediaNodeHealthInternal();
+    const managedRunning = !!hapaMediaNodeProcess && !hapaMediaNodeProcess.killed && hapaMediaNodeProcess.exitCode === null;
+    return {
+      ...definition,
+      status: healthy ? 'running' : hapaMediaNodeLastError ? 'error' : 'offline',
+      configured: isHapaMediaNodeConfigured(),
+      health: {
+        ok: healthy,
+        alive: healthy,
+        url: `${trimSlash(definition.baseUrl || '')}/health`,
+        error: healthy ? undefined : hapaMediaNodeLastError,
+      },
+      process: managedRunning && hapaMediaNodeProcess?.pid ? { pid: hapaMediaNodeProcess.pid } : undefined,
+      capabilities: {
+        canStart: true,
+        canStop: managedRunning,
+        canRestart: true,
+        canSpawn: true,
+        canOpen: true,
+      },
+    };
+  }
+
+  return null;
+};
+
+const buildHapaMasterNodeSnapshot = async (definition: HapaMasterNodeDefinition) => {
+  const controlled = await getHapaMasterControlledStatus(definition);
+  if (controlled) {
+    return {
+      ...controlled,
+      repoExists: statRepoExists(definition.repoPath),
+      embedUrl: definition.route ? getRendererRouteUrl(definition.route) : definition.uiUrl,
+      webviewPreloadPath: getHapaWebviewPreloadUrl(),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  if (definition.kind === 'app') {
+    return {
+      ...definition,
+      status: 'running' as HapaMasterNodeStatus,
+      configured: true,
+      health: {
+        ok: true,
+        alive: true,
+        body: { route: normalizeHapaRoute(definition.route) },
+      },
+      capabilities: {
+        canStart: false,
+        canStop: false,
+        canRestart: false,
+        canSpawn: true,
+        canOpen: true,
+      },
+      repoExists: statRepoExists(definition.repoPath),
+      embedUrl: getRendererRouteUrl(definition.route),
+      webviewPreloadPath: getHapaWebviewPreloadUrl(),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const health = await probeHapaHttpHealth(definition.baseUrl, definition.healthPath);
+  let managed = hapaMasterManagedProcesses.get(definition.id);
+  let managedRunning = isManagedProcessRunning(managed);
+  if (managed && !managedRunning && !(health?.ok || health?.alive)) {
+    hapaMasterManagedProcesses.delete(definition.id);
+    managed = undefined;
+    managedRunning = false;
+  }
+  const status: HapaMasterNodeStatus =
+    health?.ok || health?.alive ? 'running' : managedRunning ? 'unknown' : health?.error ? 'offline' : 'unknown';
+  return {
+    ...definition,
+    status,
+    configured: definition.configured ?? true,
+    health,
+    process: managed
+      ? {
+          pid: managed.process.pid,
+          managed: managedRunning,
+          startedAt: managed.startedAt,
+          command: managed.command,
+          lastError: managed.lastError,
+          logs: managed.logs.slice(-5),
+        }
+      : undefined,
+    capabilities: {
+      canStart: Boolean(definition.launch),
+      canStop: managedRunning,
+      canRestart: Boolean(definition.launch),
+      canSpawn: Boolean(definition.uiUrl || definition.baseUrl),
+      canOpen: Boolean(definition.uiUrl || definition.baseUrl || definition.route),
+    },
+    repoExists: statRepoExists(definition.repoPath),
+    embedUrl: definition.uiUrl || definition.baseUrl,
+    webviewPreloadPath: getHapaWebviewPreloadUrl(),
+    updatedAt: new Date().toISOString(),
+  };
+};
+
+const buildHapaMasterTelemetryInternal = async () => {
+  const persistence = getPersistence();
+  const p2pStats = await getP2PStats().catch(() => null);
+  const persistenceStats =
+    persistence && persistence.isReady()
+      ? await persistence.getStats().catch(() => null)
+      : null;
+  const [cardCount, wikiEntryCount] = await Promise.all([
+    getCoreLength(CARD_LIBRARY_CORE_NAME).catch(() => 0),
+    getCoreLength(WIKI_CORE_NAME).catch(() => 0),
+  ]);
+
+  return {
+    storageDir: getStorageDir(),
+    cwd: process.cwd(),
+    memory: process.memoryUsage(),
+    windows: BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed()).length,
+    cardCount,
+    wikiEntryCount,
+    p2p: p2pStats,
+    persistence: persistenceStats,
+  };
+};
+
+const buildHapaMasterSnapshot = async () => {
+  const definitions = getHapaMasterNodeDefinitions();
+  const nodes = await Promise.all(definitions.map((definition) => buildHapaMasterNodeSnapshot(definition)));
+  const telemetry = await buildHapaMasterTelemetryInternal().catch((error: any) => ({
+    error: error?.message || String(error),
+  }));
+
+  return {
+    ok: true,
+    generatedAt: new Date().toISOString(),
+    app: {
+      isDev,
+      rendererBaseUrl: isDev ? getRendererDevBaseUrl() : pathToFileURL(path.join(__dirname, '../dist-renderer/index.html')).toString(),
+      preloadPath: getHapaWebviewPreloadUrl(),
+      userDataPath: app.getPath('userData'),
+      appPath: app.getAppPath(),
+    },
+    summary: {
+      total: nodes.length,
+      running: nodes.filter((node: any) => node.status === 'running').length,
+      offline: nodes.filter((node: any) => node.status === 'offline').length,
+      errors: nodes.filter((node: any) => node.status === 'error').length,
+      apps: nodes.filter((node: any) => node.kind === 'app').length,
+      services: nodes.filter((node: any) => node.kind === 'service').length,
+    },
+    nodes,
+    telemetry,
+  };
+};
+
+const findHapaMasterNodeDefinition = (id: string) => {
+  const normalized = String(id || '').trim();
+  return getHapaMasterNodeDefinitions().find((definition) => definition.id === normalized);
+};
+
+const spawnHapaMasterSubAppWindow = async (definition: HapaMasterNodeDefinition, options: { test?: boolean } = {}) => {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 980,
+    minHeight: 680,
+    icon: getAppIconPath(),
+    title: `Hapa - ${definition.label}`,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      webSecurity: false,
+      webviewTag: true,
+    },
+    autoHideMenuBar: true,
+    show: options.test ? false : true,
+    backgroundColor: '#050914',
+  });
+
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.key === 'F12') {
+      win.webContents.toggleDevTools();
+      event.preventDefault();
+    }
+  });
+
+  const loadTarget = async () => {
+    if (definition.route) {
+      await loadHapaRouteInWindow(win, definition.route);
+      return { ok: true, route: definition.route };
+    }
+    const url = definition.uiUrl || definition.baseUrl;
+    if (!url) throw new Error(`No route or URL is configured for ${definition.label}.`);
+    await win.loadURL(url);
+    return { ok: true, url };
+  };
+
+  let load: any = null;
+  if (options.test) {
+    load = await Promise.race([
+      loadTarget().catch((error: any) => ({ ok: false, error: error?.message || String(error) })),
+      sleep(2500).then(() => ({ ok: false, error: 'load_timeout' })),
+    ]);
+    try {
+      if (!win.isDestroyed()) win.close();
+    } catch {
+      // ignore
+    }
+  } else {
+    load = await loadTarget();
+  }
+
+  return {
+    ok: true,
+    windowId: win.id,
+    test: options.test === true,
+    load,
+    target: {
+      id: definition.id,
+      label: definition.label,
+      route: definition.route,
+      url: definition.uiUrl || definition.baseUrl,
+    },
+  };
+};
+
+const controlHapaMasterNode = async (definition: HapaMasterNodeDefinition, action: HapaMasterControlAction) => {
+  if (!definition.control && definition.launch) {
+    if (action === 'stop') {
+      return stopHapaMasterLaunchDefinition(definition);
+    }
+    if (action === 'restart') {
+      await stopHapaMasterLaunchDefinition(definition);
+      await sleep(500);
+    }
+    return startHapaMasterLaunchDefinition(definition);
+  }
+
+  if (!definition.control) {
+    throw new Error(`${definition.label} does not expose start/stop controls yet.`);
+  }
+
+  if (definition.control === 'llama') {
+    if (action === 'start') return startLlamaServerInternal();
+    if (action === 'stop') return stopLlamaServerInternal();
+    stopLlamaServerInternal();
+    return startLlamaServerInternal();
+  }
+
+  if (definition.control === 'vision') {
+    if (action === 'start') return startVisionServerInternal();
+    if (action === 'stop') return stopVisionServerInternal();
+    stopVisionServerInternal();
+    return startVisionServerInternal();
+  }
+
+  if (definition.control === 'hapa-media') {
+    if (action === 'stop') {
+      if (hapaMediaNodeProcess && !hapaMediaNodeProcess.killed && hapaMediaNodeProcess.exitCode === null) {
+        hapaMediaNodeProcess.kill();
+        return { running: false };
+      }
+      return { running: await checkHapaMediaNodeHealthInternal(), unmanaged: true };
+    }
+
+    if (action === 'restart') {
+      if (hapaMediaNodeProcess && !hapaMediaNodeProcess.killed && hapaMediaNodeProcess.exitCode === null) {
+        hapaMediaNodeProcess.kill();
+        await sleep(500);
+      }
+    }
+
+    await ensureHapaMediaNodeRunningInternal();
+    return { running: await checkHapaMediaNodeHealthInternal() };
+  }
+
+  throw new Error(`Unsupported control kind: ${definition.control}`);
 };
 
 const HF_MODELS_API_BASE = 'https://huggingface.co/api/models';
@@ -1229,6 +2943,7 @@ const getAdminSettings = (): AdminSettings => {
   return {
     audioMode,
     imageGenSettings: stored.imageGenSettings,
+    pipelineSettings: (store.get('pipelineSettings', stored.pipelineSettings || {}) as PipelineSettings) || stored.pipelineSettings,
   };
 };
 
@@ -1236,10 +2951,46 @@ const saveAdminSettings = (settings: Partial<AdminSettings>) => {
   const existing = getAdminSettings();
   const merged = { ...existing, ...settings };
   store.set(ADMIN_SETTINGS_KEY, merged);
+  if (settings.pipelineSettings) {
+    const currentPipeline = (store.get('pipelineSettings', {}) as any) || {};
+    store.set('pipelineSettings', { ...currentPipeline, ...settings.pipelineSettings });
+  }
 };
 
 const OPENAI_CHAT_ENDPOINT = 'https://api.openai.com/v1/chat/completions';
 const OPENAI_TRANSCRIPT_ENDPOINT = 'https://api.openai.com/v1/audio/transcriptions';
+const OPENAI_IMAGES_ENDPOINT = 'https://api.openai.com/v1/images/generations';
+const OPENAI_VIDEOS_ENDPOINT = 'https://api.openai.com/v1/videos';
+
+const getOpenAIApiKeyInternal = (): string | undefined => {
+  const fromEnv = process.env.OPENAI_API_KEY || process.env.HAPA_OPENAI_API_KEY;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  const direct = store.get('openaiKey') as string | undefined;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const settingsObj = (store.get('settings') as any) || {};
+  const nested = settingsObj.openaiKey;
+  return typeof nested === 'string' && nested.trim() ? nested.trim() : undefined;
+};
+
+const getXaiApiKeyInternal = (): string | undefined => {
+  const fromEnv = process.env.XAI_API_KEY || process.env.HAPA_XAI_API_KEY || process.env.GROK_API_KEY;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  const direct = store.get('xaiKey') as string | undefined;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const settingsObj = (store.get('settings') as any) || {};
+  const nested = settingsObj.xaiKey || settingsObj.grokKey;
+  return typeof nested === 'string' && nested.trim() ? nested.trim() : undefined;
+};
+
+const getOpenRouterApiKeyInternal = (): string | undefined => {
+  const fromEnv = process.env.OPENROUTER_API_KEY || process.env.HAPA_OPENROUTER_API_KEY;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  const direct = store.get('openrouterKey') as string | undefined;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const settingsObj = (store.get('settings') as any) || {};
+  const nested = settingsObj.openrouterKey;
+  return typeof nested === 'string' && nested.trim() ? nested.trim() : undefined;
+};
 
 const REVID_API_BASE = 'https://www.revid.ai/api/public/v2';
 const REVID_MEDIA_BASE = 'https://revid.ai/api/public';
@@ -1507,10 +3258,10 @@ const getLlamaModelsEndpoint = (): string => {
 
 const listDefaultOpenAIModels = () => {
   return [
-    { name: 'gpt-4.1-mini', displayName: 'GPT-4.1 Mini', description: 'Fast, lightweight model' },
-    { name: 'gpt-4.1', displayName: 'GPT-4.1', description: 'General-purpose model' },
-    { name: 'gpt-4o-mini', displayName: 'GPT-4o Mini', description: 'Fast multimodal model' },
-    { name: 'gpt-4o', displayName: 'GPT-4o', description: 'Multimodal flagship model' },
+    { name: 'gpt-5.5', displayName: 'GPT-5.5', description: 'Flagship model for complex reasoning and professional work' },
+    { name: 'gpt-5.5-pro', displayName: 'GPT-5.5 Pro', description: 'Higher-compute GPT-5.5 model for the toughest tasks' },
+    { name: 'gpt-5.4', displayName: 'GPT-5.4', description: 'Affordable frontier model for coding and professional work' },
+    { name: 'gpt-5.4-mini', displayName: 'GPT-5.4 Mini', description: 'Lower-latency GPT-5.4-class model' },
   ];
 };
 
@@ -1659,7 +3410,7 @@ const resolveGeminiModelName = (modelName?: string): string => {
 const summarizeTextWithGemini = async (
   text: string,
   modelName?: string,
-): Promise<{ short: string; medium: string; outline: string[]; model: string }> => {
+): Promise<{ short: string; medium: string; outline: string[]; model: string; prompt: string }> => {
   const apiKey = store.get('geminiKey') as string | undefined;
   if (!apiKey) {
     throw new Error('Gemini API Key not found. Please configure it in Settings.');
@@ -1686,6 +3437,7 @@ const summarizeTextWithGemini = async (
       medium: '',
       outline: [],
       model: resolvedModel,
+      prompt,
     };
   }
 
@@ -1706,6 +3458,7 @@ const summarizeTextWithGemini = async (
     medium,
     outline,
     model: resolvedModel,
+    prompt,
   };
 };
 
@@ -1721,6 +3474,7 @@ interface VisualAnalysisResult {
   short: string;
   medium: string;
   model: string;
+  prompt: string;
 }
 
 const analyzeImageWithGemini = async (
@@ -1839,6 +3593,7 @@ Return ONLY valid JSON, no markdown code blocks.`;
     short: shortSummary,
     medium: summary,
     model: resolvedModel,
+    prompt,
   };
 };
 
@@ -1965,6 +3720,7 @@ Return ONLY valid JSON, no markdown code blocks.`;
     short: shortSummary,
     medium: summary,
     model: resolvedModel,
+    prompt,
   };
 };
 
@@ -2115,7 +3871,7 @@ const buildComprehensiveContext = async (cardRecord: any, cardId: string): Promi
 const extractKeyTermsWithGemini = async (
   text: string,
   modelName?: string,
-): Promise<{ terms: { term: string; type?: string; confidence?: number }[]; model: string }> => {
+): Promise<{ terms: { term: string; type?: string; confidence?: number }[]; model: string; prompt: string }> => {
   const apiKey = store.get('geminiKey') as string | undefined;
   if (!apiKey) {
     throw new Error('Gemini API Key not found. Please configure it in Settings.');
@@ -2137,7 +3893,7 @@ const extractKeyTermsWithGemini = async (
   const raw = (((response as any).text?.() as string) || '').trim();
 
   if (!raw) {
-    return { terms: [], model: resolvedModel };
+    return { terms: [], model: resolvedModel, prompt };
   }
 
   const lines = raw
@@ -2158,7 +3914,7 @@ const extractKeyTermsWithGemini = async (
     return { term, type } as { term: string; type?: string; confidence?: number };
   });
 
-  return { terms, model: resolvedModel };
+  return { terms, model: resolvedModel, prompt };
 };
 
 const getAppIconPath = () => {
@@ -2171,13 +3927,2424 @@ const toFileUrl = (p: string) => {
   return `file:///${encodeURI(normalized)}`;
 };
 
-const getVibesDir = () => {
+const getDefaultImageGenSettingsInternal = (): ImageGenSettings => {
+  const adminSettings = getAdminSettings();
+  return adminSettings.imageGenSettings || {
+    defaultImageModel: 'gemini-2.0-flash-exp',
+    defaultPromptLLM: 'gemini-2.5-flash',
+  };
+};
+
+const buildImageGenerationContextSummaryInternal = (
+  cardContext: GenerateImageCardContextInput,
+): string => {
+  const contentParts: string[] = [];
+
+  if (cardContext.name && cardContext.name !== 'Untitled') {
+    contentParts.push(`Title: ${cardContext.name}`);
+  }
+
+  if (cardContext.text) {
+    const truncatedText =
+      cardContext.text.length > 2000
+        ? `${cardContext.text.substring(0, 2000)}...`
+        : cardContext.text;
+    contentParts.push(`Content/Request:\n${truncatedText}`);
+  }
+
+  if (cardContext.messageContent) {
+    contentParts.push(`Message: ${cardContext.messageContent}`);
+  }
+
+  if (cardContext.tags && cardContext.tags.length > 0) {
+    contentParts.push(`Key Terms/Tags: ${cardContext.tags.slice(0, 30).join(', ')}`);
+  }
+
+  return contentParts.length > 0
+    ? contentParts.join('\n\n')
+    : `Card Type: ${cardContext.mediaKind || 'document'}\nTitle: ${cardContext.name || 'Untitled'}`;
+};
+
+const craftLocalImagePromptInternal = (payload: GenerateImageForCardPayload): string => {
+  const { cardContext, seriesContext } = payload;
+  const imageNumber = seriesContext?.imageNumber || 1;
+  const contextSummary = buildImageGenerationContextSummaryInternal(cardContext)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 1200);
+  const name = cardContext.name && cardContext.name !== 'Untitled' ? cardContext.name : 'Hapa archive card';
+  const tags = Array.isArray(cardContext.tags) && cardContext.tags.length > 0
+    ? ` Key terms: ${cardContext.tags.slice(0, 12).join(', ')}.`
+    : '';
+  const seriesNote = imageNumber > 1 && seriesContext?.previousPrompt
+    ? ` Continue the existing visual series but show a distinct new composition from image ${imageNumber - 1}.`
+    : '';
+
+  return [
+    `A high-quality Hapa card illustration for "${name}".`,
+    'Crisp editorial concept art, luminous interface accents, readable symbolic composition, strong silhouette, refined texture, premium worldbuilding artifact.',
+    tags,
+    seriesNote,
+    `Context: ${contextSummary}`,
+  ].filter(Boolean).join(' ').slice(0, 1800);
+};
+
+const craftImagePromptInternal = async (
+  payload: GenerateImageForCardPayload,
+  apiKey: string | undefined,
+  imageGenSettings: ImageGenSettings,
+): Promise<string> => {
+  if (payload.provider === 'hapa-ltx' || payload.provider === 'hapa-media' || payload.provider === 'openai-image') {
+    return craftLocalImagePromptInternal(payload);
+  }
+
+  const { cardContext, seriesContext } = payload;
+  const imageNumber = seriesContext?.imageNumber || 1;
+  const isSeriesContinuation = imageNumber > 1 && !!seriesContext?.previousPrompt;
+  const contextSummary = buildImageGenerationContextSummaryInternal(cardContext);
+
+  const promptCraftingRequest = isSeriesContinuation && seriesContext?.previousPrompt
+    ? `
+You are crafting image #${imageNumber} in a visual series representing this content.
+
+PREVIOUS IMAGE (#${imageNumber - 1}) was created with this prompt:
+"${seriesContext.previousPrompt}"
+
+Now create a NEW, DIFFERENT prompt for image #${imageNumber} that:
+1. Continues the visual narrative/theme established in the series
+2. Explores a DIFFERENT aspect, angle, or perspective of the content
+3. Maintains stylistic consistency with the previous image(s)
+4. Adds new visual elements while honoring the series aesthetic
+5. Output ONLY the new image prompt, no explanations
+
+Document/Card Context (for reference):
+${contextSummary}
+${cardContext.image ? '(REFER TO ATTACHED IMAGE FOR CHARACTER/VISUAL CONTEXT)' : ''}
+
+Create prompt for image #${imageNumber} in the series:`
+    : `
+You are an expert at crafting image generation prompts. Given context about a data card/document, create a detailed, evocative prompt for an AI image generator.
+
+Rules:
+1. Output ONLY the image prompt, no explanations or preamble
+2. Be specific about style, lighting, composition
+3. Include artistic style keywords (digital art, concept art, cinematic, illustration, etc.)
+4. Keep under 150 words
+5. Focus on visual elements that represent the content's essence and themes
+6. Make it visually interesting, artistic, and memorable
+7. If the content is abstract or technical, create a metaphorical or symbolic visual representation
+8. If an image is provided, USE IT as the primary visual reference for the character/object.
+
+Document/Card Context:
+${contextSummary}
+${cardContext.image ? '(REFER TO ATTACHED IMAGE FOR CHARACTER/VISUAL CONTEXT)' : ''}
+
+Create a vivid image prompt that visually represents this content:`;
+
+  let craftedPrompt = '';
+
+  if (isAimlApiConfigured()) {
+    console.log('[ImageGen] Using AIMLAPI.com for prompt crafting');
+    try {
+      const aimlClient = new AimlApiClient();
+      const result = await aimlClient.chatCompletion(
+        [{ role: 'user', content: promptCraftingRequest }],
+        AIMLAPI_MODEL_MAP['fast-llm'],
+        { temperature: 0.7, max_tokens: 500 },
+      );
+      craftedPrompt = result.content.trim();
+    } catch (e: any) {
+      console.error('[ImageGen] AIMLAPI Prompt Crafting failed:', e.message);
+    }
+  }
+
+  if (!craftedPrompt && isVertexAIConfigured()) {
+    console.log('[ImageGen] Using Vertex AI for prompt crafting');
+    try {
+      const vertexClient = getVertexAIClient();
+      const result = await vertexClient.generateContent(promptCraftingRequest, 'fast-llm');
+      craftedPrompt = result.text.trim();
+    } catch (e: any) {
+      console.error('[ImageGen] Vertex AI Prompt Crafting failed:', e.message);
+    }
+  }
+
+  if (!craftedPrompt && apiKey) {
+    console.log('[ImageGen] Using Google AI Studio for prompt crafting');
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const promptModel = genAI.getGenerativeModel({ model: imageGenSettings.defaultPromptLLM });
+
+    try {
+      const promptParts: any[] = [promptCraftingRequest];
+      if (cardContext.image) {
+        promptParts.push({
+          inlineData: {
+            mimeType: cardContext.mimeType || 'image/png',
+            data: cardContext.image,
+          },
+        });
+      }
+
+      const result = await promptModel.generateContent(promptParts);
+      const response = await result.response;
+      craftedPrompt = response.text().trim();
+    } catch (e: any) {
+      console.error('[ImageGen] AI Studio Prompt Crafting failed:', e.message);
+    }
+  }
+
+  if (!craftedPrompt) {
+    throw new Error('Failed to craft image prompt - all providers failed');
+  }
+
+  return craftedPrompt;
+};
+
+const normalizeImageMimeTypeInternal = (mimeType: string | null | undefined): string => {
+  const normalized = String(mimeType || '').trim().toLowerCase();
+  return normalized.startsWith('image/') ? normalized : 'image/png';
+};
+
+const getImageExtensionForMimeTypeInternal = (mimeType: string): string => {
+  const normalized = normalizeImageMimeTypeInternal(mimeType);
+  if (normalized === 'image/jpeg') return 'jpg';
+  if (normalized === 'image/webp') return 'webp';
+  if (normalized === 'image/gif') return 'gif';
+  return normalized.split('/')[1] || 'png';
+};
+
+const generateWithHapaMediaInternal = async (
+  craftedPrompt: string,
+): Promise<{ imageBuffer: Buffer; mimeType: string }> => {
+  await ensureHapaMediaNodeRunningInternal();
+  const baseUrl = getHapaMediaNodeBaseUrl();
+  const token = getHapaMediaNodeToken();
+
+  const payload: HapaMediaImageGenerationRequest = {
+    mode: 'txt2img',
+    prompt: craftedPrompt,
+    model: 'z-image-turbo',
+    width: 1024,
+    height: 1024,
+    steps: 4,
+    quantize: 8,
+    guidance: 1.5,
+    low_ram: false,
+  };
+
+  const enqueue = await hapaMediaNodeEnqueueImage(payload, {
+    baseUrl,
+    token,
+    timeoutMs: 60_000,
+  });
+  const { assetId } = await waitForHapaMediaNodeTask(enqueue.task_id, {
+    baseUrl,
+    token,
+    timeoutMs: 5 * 60_000,
+    pollIntervalMs: 750,
+  });
+  const download = await hapaMediaNodeDownloadAsset(assetId, {
+    baseUrl,
+    token,
+    timeoutMs: 60_000,
+  });
+
+  return {
+    imageBuffer: download.buffer,
+    mimeType: normalizeImageMimeTypeInternal(download.contentType),
+  };
+};
+
+const getDefaultOpenAIImageModelInternal = (): string => {
+  try {
+    const pipelineSettings = (store.get('pipelineSettings', {}) as any) || {};
+    if (typeof pipelineSettings.openAIImageModel === 'string' && pipelineSettings.openAIImageModel.trim()) {
+      return pipelineSettings.openAIImageModel.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return 'gpt-image-2';
+};
+
+const generateWithOpenAIImageInternal = async (
+  craftedPrompt: string,
+): Promise<{ imageBuffer: Buffer; mimeType: string; model: string }> => {
+  const apiKey = getOpenAIApiKeyInternal();
+  if (!apiKey) {
+    throw new Error('OpenAI API Key not found. Please configure it in Settings.');
+  }
+
+  const model = getDefaultOpenAIImageModelInternal();
+  const response = await fetch(OPENAI_IMAGES_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      prompt: craftedPrompt,
+      size: '1024x1024',
+    }),
+  });
+
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.error?.message || data?.message || response.statusText;
+    throw new Error(`OpenAI Image failed (${response.status}): ${detail}`);
+  }
+
+  const base64 = data?.data?.[0]?.b64_json;
+  if (typeof base64 !== 'string' || !base64.trim()) {
+    throw new Error('OpenAI Image returned no b64_json image data');
+  }
+
+  return {
+    imageBuffer: Buffer.from(base64, 'base64'),
+    mimeType: 'image/png',
+    model,
+  };
+};
+
+const getQueueCostTelemetryInternal = (provider: string): Pick<QueueOutputTelemetryInternal, 'costUsd' | 'costCurrency' | 'costNote'> => {
+  if (provider === 'hapa-ltx' || provider === 'local-vision' || provider === 'hapa-media') {
+    return {
+      costUsd: 0,
+      costCurrency: 'USD',
+      costNote: provider === 'hapa-media' ? 'Local Hapa media node; no external API charge recorded.' : 'Local generation; no external API charge recorded.',
+    };
+  }
+
+  return {
+    costCurrency: 'USD',
+    costNote: 'Paid provider request; exact usage cost was not returned by the provider response.',
+  };
+};
+
+const withQueueTimingInternal = (
+  provider: string,
+  modelPath: string,
+  startedAt: string,
+  startedMs: number,
+  costOverride?: Partial<Pick<QueueOutputTelemetryInternal, 'costUsd' | 'costCurrency' | 'costNote'>>,
+): QueueOutputTelemetryInternal => {
+  const telemetry: QueueOutputTelemetryInternal = {
+    provider,
+    modelPath,
+    durationMs: Date.now() - startedMs,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    ...getQueueCostTelemetryInternal(provider),
+  };
+  if (costOverride) {
+    if (typeof costOverride.costUsd === 'number') telemetry.costUsd = costOverride.costUsd;
+    if (typeof costOverride.costCurrency === 'string') telemetry.costCurrency = costOverride.costCurrency;
+    if (typeof costOverride.costNote === 'string') telemetry.costNote = costOverride.costNote;
+  }
+  return telemetry;
+};
+
+const saveGeneratedCardImageInternal = async (
+  imageBuffer: Buffer,
+  mimeType: string,
+): Promise<string> => {
+  const userDataDir = app.getPath('userData');
+  const imagesDir = path.join(userDataDir, 'wormhole', 'card-images');
+  await fs.promises.mkdir(imagesDir, { recursive: true });
+
+  const fileName = `card-${Date.now()}.${getImageExtensionForMimeTypeInternal(mimeType)}`;
+  const filePath = path.join(imagesDir, fileName);
+  await fs.promises.writeFile(filePath, imageBuffer);
+  console.log('[ImageGen] Saved image to:', filePath);
+  return filePath;
+};
+
+const saveHapaLtxGeneratedImageInternal = async (
+  job: { id: string },
+): Promise<string> => {
+  const userDataDir = app.getPath('userData');
+  const imagesDir = path.join(userDataDir, 'wormhole', 'card-images');
+  await fs.promises.mkdir(imagesDir, { recursive: true });
+
+  const filePath = path.join(imagesDir, `card-${Date.now()}.png`);
+  await copyHapaLtxJobArtifact(job as any, filePath, 'image');
+  console.log('[ImageGen] Saved Hapa LTX image to:', filePath);
+  return filePath;
+};
+
+const generateImageForCardInternal = async (
+  payload: GenerateImageForCardPayload,
+): Promise<GenerateImageForCardResult> => {
+  const provider = payload.provider || 'hapa-ltx';
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
+  const opId = `img-gen-${Date.now()}`;
+  startOperation(opId, 'generateImage');
+  logMemory('ImageGen Start');
+
+  const apiKey = store.get('geminiKey') as string | undefined;
+  if (!apiKey && provider === 'gemini') {
+    endOperation(opId);
+    throw new Error('Gemini API Key not found. Please configure it in Settings.');
+  }
+
+  const imageGenSettings = getDefaultImageGenSettingsInternal();
+  const imageNumber = payload.seriesContext?.imageNumber || 1;
+  const isSeriesContinuation = imageNumber > 1 && !!payload.seriesContext?.previousPrompt;
+
+  console.log('[ImageGen] Starting image generation for card:', payload.cardContext.name);
+  console.log('[ImageGen] Provider:', provider);
+  console.log('[ImageGen] Image #', imageNumber, isSeriesContinuation ? '(series continuation)' : '(first image)');
+  console.log('[ImageGen] Using LLM:', imageGenSettings.defaultPromptLLM);
+  if (payload.cardContext.image) console.log('[ImageGen] Including Input Image for Multimodal Context');
+
+  try {
+    const craftedPrompt = await craftImagePromptInternal(payload, apiKey, imageGenSettings);
+    console.log('[ImageGen] Crafted prompt:', craftedPrompt.substring(0, 200) + '...');
+
+    let imageBuffer: Buffer | null = null;
+    let mimeType = 'image/png';
+    let generatedFilePath: string | null = null;
+    let modelPath = imageGenSettings.defaultImageModel;
+
+    if (provider === 'hapa-ltx') {
+      console.log('[ImageGen] Routing to Hapa LTX Node (ERNIE Image Turbo)');
+      modelPath = HAPA_LTX_ERNIE_TURBO_MODEL;
+      const job = await createHapaLtxErnieTurboImageJob(craftedPrompt, {
+        width: 1024,
+        height: 1024,
+        tags: ['card-library', 'image'],
+        metadata: {
+          workflow: 'create-image',
+          cardName: payload.cardContext.name,
+          provider: 'hapa-ltx',
+          model: HAPA_LTX_ERNIE_TURBO_MODEL,
+        },
+      });
+      generatedFilePath = await saveHapaLtxGeneratedImageInternal(job);
+      mimeType = 'image/png';
+    } else if (provider === 'openai-image') {
+      console.log('[ImageGen] Routing to OpenAI Image');
+      const result = await generateWithOpenAIImageInternal(craftedPrompt);
+      imageBuffer = result.imageBuffer;
+      mimeType = result.mimeType;
+      modelPath = result.model;
+    } else if (provider === 'hapa-media') {
+      console.log('[ImageGen] Routing to Hapa Media Node');
+      const result = await generateWithHapaMediaInternal(craftedPrompt);
+      imageBuffer = result.imageBuffer;
+      mimeType = result.mimeType;
+      modelPath = 'z-image-turbo';
+    } else if (provider === 'local-vision') {
+      const status = getLocalVisionStatusInternal();
+      if (!status.running || !status.port) {
+        throw new Error('Local Vision server is not running.');
+      }
+      const visionSettings = getLocalVisionSettingsInternal();
+      modelPath = visionSettings.activeModel;
+      console.log(`[ImageGen] Routing to Local Vision (Model: ${visionSettings.activeModel})`);
+
+      const response = await fetch(`http://127.0.0.1:${status.port}/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: craftedPrompt,
+          model_id: visionSettings.activeModel,
+          cache_dir: visionSettings.modelsDir,
+          num_inference_steps: 4,
+          guidance_scale: 1.5,
+          width: 1024,
+          height: 1024,
+        }),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        throw new Error(`Local generation failed: ${errText}`);
+      }
+
+      const data = await response.json();
+      if (!data.images || data.images.length === 0) {
+        throw new Error('Local server returned no images.');
+      }
+
+        imageBuffer = Buffer.from(String(data.images[0] || ''), 'base64');
+      mimeType = 'image/png';
+    } else if (isVertexAIConfigured()) {
+      console.log('[ImageGen] Using Vertex AI Imagen for image generation');
+      try {
+        const vertexClient = getVertexAIClient();
+        const result = await vertexClient.generateImageImagen(craftedPrompt, 'pro-image', {
+          aspectRatio: '1:1',
+          sampleCount: 1,
+        });
+        imageBuffer = Buffer.from(result.base64, 'base64');
+        mimeType = normalizeImageMimeTypeInternal(result.mimeType);
+        modelPath = getVertexAISettings().defaultProImage || 'pro-image';
+      } catch (e: any) {
+        console.error('[ImageGen] Vertex AI Imagen Generation failed:', e);
+        throw new Error(`Vertex AI image generation failed: ${e.message}`);
+      }
+    } else {
+      if (!apiKey) {
+        throw new Error('No AI provider configured for image generation.');
+      }
+
+      const imageUrl = `https://generativelanguage.googleapis.com/v1beta/models/${imageGenSettings.defaultImageModel}:generateContent?key=${apiKey}`;
+      const imageResponse = await fetch(imageUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: craftedPrompt }] }],
+        }),
+      });
+
+      if (!imageResponse.ok) {
+        const errText = await imageResponse.text();
+        throw new Error(`Image generation failed (${imageResponse.status}): ${errText}`);
+      }
+
+      const imageData = await imageResponse.json();
+      const parts = imageData.candidates?.[0]?.content?.parts || [];
+      const inline = parts.find((part: any) => part?.inlineData?.data)?.inlineData;
+      if (inline?.data) {
+        imageBuffer = Buffer.from(inline.data, 'base64');
+        mimeType = normalizeImageMimeTypeInternal(inline.mimeType);
+      } else {
+        const textContent = parts.find((part: any) => part?.text)?.text || '';
+        const base64Match = textContent.match(/data:image\/[^;]+;base64,([A-Za-z0-9+/=]+)/);
+        if (!base64Match) {
+          throw new Error('No image data in response. The model may not support image generation.');
+        }
+        imageBuffer = Buffer.from(base64Match[1], 'base64');
+        mimeType = 'image/png';
+      }
+    }
+
+    if (!generatedFilePath && !imageBuffer) {
+      throw new Error('No image data returned from image provider');
+    }
+
+    const filePath = generatedFilePath || await saveGeneratedCardImageInternal(imageBuffer!, mimeType);
+    hintGC();
+    logMemory('ImageGen Complete');
+    endOperation(opId);
+
+    const completedAt = new Date().toISOString();
+    const telemetry = withQueueTimingInternal(provider, modelPath, startedAt, startedMs);
+    const rate = estimateCardRate({
+      task: 'card-image-generation',
+      provider,
+      model: modelPath,
+      prompt: craftedPrompt,
+      generatedAt: completedAt,
+      parameters: {
+        width: 1024,
+        height: 1024,
+        images: 1,
+        mimeType,
+      },
+      telemetry,
+    });
+    if (typeof rate.costUsd === 'number') {
+      telemetry.costUsd = rate.costUsd;
+      telemetry.costCurrency = 'USD';
+      telemetry.costNote = rate.basis;
+    }
+
+    return {
+      success: true,
+      localPath: filePath,
+      mimeType,
+      craftedPrompt,
+      provider,
+      model: modelPath,
+      rate,
+      telemetry,
+    };
+  } catch (error: any) {
+    console.error('[ImageGen] Error:', error);
+    endOperation(opId);
+    throw new Error(`Image generation failed: ${error.message}`);
+  }
+};
+
+const buildLocalLoopVideoPromptInternal = (
+  originalPrompt: string | undefined,
+  cardName: string | undefined,
+): string => {
+  const label = cardName && cardName.trim() ? cardName.trim() : 'this Hapa image';
+  const source = originalPrompt && originalPrompt.trim()
+    ? ` Source image prompt: ${originalPrompt.trim()}`
+    : '';
+  return `Create a seamless 4-second looping animation for ${label}. The provided image is both the required first frame and last frame, so the motion must return to the exact starting composition. Use subtle cinematic camera drift, breathing interface light, soft particles, and gentle parallax. Keep the main subject stable and readable; avoid cuts, scene changes, fast motion, text distortion, and end-frame drift.${source}`.slice(0, 950);
+};
+
+const createLoopVideoCardIdInternal = (): string => {
+  return `loop-video-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+};
+
+const createLoopVideoForImageWithLocalLtxInternal = async (
+  {
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+  }: {
+    parentCardId: string;
+    imageId: string;
+    imagePath: string;
+    originalPrompt: string;
+    cardName: string;
+    imageOrder: number;
+  },
+) => {
+  const broadcastLoopProgress = (data: any) => {
+    try {
+      const [mainWin] = BrowserWindow.getAllWindows();
+      if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+        mainWin.webContents.send('loop-video-progress', data);
+      }
+    } catch {
+      // Window may be gone during long local generation.
+    }
+  };
+
+  if (!imagePath || !fs.existsSync(imagePath)) {
+    throw new Error(`Source image not found: ${imagePath || '(empty)'}`);
+  }
+
+  const loopPrompt = buildLocalLoopVideoPromptInternal(originalPrompt, cardName);
+  broadcastLoopProgress({
+    imageId,
+    status: 'crafted',
+    message: 'Prepared local LTX loop prompt',
+  });
+
+  const userDataDir = app.getPath('userData');
+  const videosDir = path.join(userDataDir, 'wormhole', 'card-videos');
+  await fs.promises.mkdir(videosDir, { recursive: true });
+
+  const videoCardId = createLoopVideoCardIdInternal();
+  const videoPath = path.join(videosDir, `${videoCardId}.mp4`);
+
+  broadcastLoopProgress({
+    imageId,
+    status: 'generating',
+    message: 'Generating with local LTX 2.3...',
+  });
+
+  const job = await createHapaLtxImageLoopJob({
+    sourceImage: imagePath,
+    firstFrame: imagePath,
+    lastFrame: imagePath,
+    prompt: loopPrompt,
+    width: 704,
+    height: 480,
+    seconds: 4,
+    fps: 24,
+    tags: ['card-library', 'loop'],
+    metadata: {
+      workflow: 'create-loop-video',
+      parentCardId,
+      imageId,
+      cardName,
+    },
+  });
+  await copyHapaLtxJobArtifact(job, videoPath, 'video');
+
+  console.log('[LoopVideo] Saved local LTX video to:', videoPath);
+  hintGC();
+
+  const createdAt = new Date().toISOString();
+  const videoCardRecord = withCardRate({
+    cardId: videoCardId,
+    name: `${cardName} - Loop #${imageOrder + 1}`,
+    title: `${cardName} - Loop #${imageOrder + 1}`,
+    mediaKind: 'video',
+    subType: 'loop-video',
+    mediaLocalPath: videoPath,
+    createdAt,
+    parentCardId,
+    parentType: 'image',
+    sourceImage: {
+      cardId: imageId,
+      imageId,
+      imagePath,
+      localPath: imagePath,
+      craftedPrompt: originalPrompt,
+    },
+    generationParams: {
+      model: HAPA_LTX_MEDIUM_VIDEO_MODEL,
+      provider: 'Hapa LTX Node',
+      jobId: job.id,
+      loopMode: true,
+      loopPrompt,
+      durationSeconds: 4,
+      fps: 24,
+      width: 704,
+      height: 480,
+    },
+  }, {
+    cardId: videoCardId,
+    task: 'card-loop-video',
+    provider: 'hapa-ltx',
+    model: HAPA_LTX_MEDIUM_VIDEO_MODEL,
+    prompt: loopPrompt,
+    generatedAt: createdAt,
+    parameters: {
+      durationSeconds: 4,
+      fps: 24,
+      width: 704,
+      height: 480,
+      loopMode: true,
+      sourceImage: true,
+    },
+  });
+
+  await createCore(videoCardId);
+  await appendToCore(videoCardId, JSON.stringify(videoCardRecord));
+  await createCore(CARD_LIBRARY_CORE_NAME).catch(() => undefined);
+
+  const libraryEntry = {
+    type: 'card-index',
+    cardId: videoCardId,
+    name: videoCardRecord.name,
+    mediaKind: 'video',
+    subType: 'loop-video',
+    createdAt: videoCardRecord.createdAt,
+    parentCardId,
+    coreName: videoCardId,
+    thumbnail: imagePath,
+    mediaLocalPath: videoPath,
+    cardRecord: videoCardRecord,
+  };
+  await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify(libraryEntry));
+
+  emitCardEvent('CARD_CREATED', {
+    id: videoCardId,
+    type: 'standard',
+    mediaKind: 'video',
+    name: videoCardRecord.name,
+    parentId: parentCardId,
+    createdAt: videoCardRecord.createdAt,
+  });
+
+  const childEntry = {
+    type: 'loop-video',
+    cardId: videoCardId,
+    videoPath,
+    label: 'Loop Video',
+    createdAt,
+  };
+
+  try {
+    const libraryRecords = await readCore(CARD_LIBRARY_CORE_NAME);
+    let parentIndexEntry: any = null;
+
+    for (let i = libraryRecords.length - 1; i >= 0; i--) {
+      const raw = libraryRecords[i];
+      if (!raw || typeof raw !== 'string') continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed.type === 'card-index' && parsed.cardId === parentCardId) {
+          parentIndexEntry = parsed;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (parentIndexEntry) {
+      const updatedEntry = {
+        ...parentIndexEntry,
+        cardRecord: {
+          ...(parentIndexEntry.cardRecord || {}),
+          children: [
+            ...((parentIndexEntry.cardRecord?.children) || []),
+            childEntry,
+          ],
+        },
+        updatedAt: createdAt,
+      };
+      await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify(updatedEntry));
+    }
+
+    try {
+      const parentRecords = await readCore(parentCardId);
+      let parentCardData: any = null;
+
+      for (let i = parentRecords.length - 1; i >= 0; i--) {
+        const raw = parentRecords[i];
+        if (!raw || typeof raw !== 'string') continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed.type === 'card-state' && parsed.card) {
+            parentCardData = parsed.card;
+            break;
+          }
+          if (parsed.cardId || parsed.type === 'card' || parsed.id) {
+            parentCardData = parsed;
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (parentCardData) {
+        const updatedParentCard = {
+          ...parentCardData,
+          children: [
+            ...((parentCardData.children) || []),
+            childEntry,
+          ],
+          updatedAt: createdAt,
+        };
+        await appendToCore(parentCardId, JSON.stringify(updatedParentCard));
+      }
+    } catch (coreErr: any) {
+      console.log('[LoopVideo] Parent core update skipped:', coreErr?.message || coreErr);
+    }
+  } catch (parentErr: any) {
+    console.warn('[LoopVideo] Could not update parent card children:', parentErr.message);
+  }
+
+  broadcastLoopProgress({
+    imageId,
+    status: 'complete',
+    message: 'Loop video created!',
+  });
+
+  return {
+    success: true,
+    videoCardId,
+    videoPath,
+    loopPrompt,
+    parentCardId,
+    imageId,
+    provider: 'hapa-ltx',
+    jobId: job.id,
+  };
+};
+
+const prepareSoraReferenceImageInternal = (sourceImagePath: string, outputDir: string, fileStem: string): string => {
+  const preparedDir = path.join(outputDir, 'sora-references');
+  fs.mkdirSync(preparedDir, { recursive: true });
+  const converted = path.join(preparedDir, `${fileStem}-sora-source.jpg`);
+  const resized = path.join(preparedDir, `${fileStem}-sora-resized.jpg`);
+  const prepared = path.join(preparedDir, `${fileStem}-sora-1280x720.jpg`);
+
+  const convert = spawnSync('sips', ['-s', 'format', 'jpeg', sourceImagePath, '--out', converted], { encoding: 'utf8' });
+  if (convert.status !== 0) {
+    throw new Error(`Could not prepare Sora reference image: ${convert.stderr || convert.stdout || 'sips conversion failed'}`);
+  }
+  const resize = spawnSync('sips', ['-Z', '720', converted, '--out', resized], { encoding: 'utf8' });
+  if (resize.status !== 0) {
+    throw new Error(`Could not resize Sora reference image: ${resize.stderr || resize.stdout || 'sips resize failed'}`);
+  }
+  const pad = spawnSync('sips', ['-p', '720', '1280', '--padColor', '101722', resized, '--out', prepared], { encoding: 'utf8' });
+  if (pad.status !== 0) {
+    throw new Error(`Could not pad Sora reference image: ${pad.stderr || pad.stdout || 'sips pad failed'}`);
+  }
+  return prepared;
+};
+
+const pollOpenAIVideoInternal = async (
+  videoId: string,
+  apiKey: string,
+  onProgress?: (payload: any) => void,
+): Promise<any> => {
+  const startedAt = Date.now();
+  const timeoutMs = 30 * 60_000;
+
+  while (Date.now() - startedAt < timeoutMs) {
+    const response = await fetch(`${OPENAI_VIDEOS_ENDPOINT}/${encodeURIComponent(videoId)}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = data?.error?.message || data?.message || response.statusText;
+      throw new Error(`OpenAI video status failed (${response.status}): ${detail}`);
+    }
+
+    const status = String(data?.status || '').toLowerCase();
+    onProgress?.({
+      status: 'generating',
+      message: `Sora status: ${status || 'pending'}`,
+      progress: typeof data?.progress === 'number' ? data.progress : undefined,
+    });
+    if (status === 'completed') return data;
+    if (status === 'failed') {
+      const detail = data?.error?.message || JSON.stringify(data?.error || data).slice(0, 500);
+      throw new Error(`OpenAI Sora failed: ${detail}`);
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 15_000));
+  }
+
+  throw new Error(`OpenAI Sora job timed out after ${Math.round(timeoutMs / 60000)} minutes`);
+};
+
+const createLoopVideoForImageWithOpenAISoraInternal = async (
+  {
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+    provider,
+  }: {
+    parentCardId: string;
+    imageId: string;
+    imagePath: string;
+    originalPrompt: string;
+    cardName: string;
+    imageOrder: number;
+    provider: 'sora-2' | 'sora-2-pro';
+  },
+) => {
+  const broadcastLoopProgress = (data: any) => {
+    try {
+      const [mainWin] = BrowserWindow.getAllWindows();
+      if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+        mainWin.webContents.send('loop-video-progress', { imageId, ...data });
+      }
+    } catch {
+      // Window may be gone during long generation.
+    }
+  };
+
+  const apiKey = getOpenAIApiKeyInternal();
+  if (!apiKey) throw new Error('OpenAI API Key not found. Please configure it in Settings.');
+  if (!imagePath || !fs.existsSync(imagePath)) {
+    throw new Error(`Source image not found: ${imagePath || '(empty)'}`);
+  }
+
+  const loopPrompt = buildLocalLoopVideoPromptInternal(originalPrompt, cardName);
+  broadcastLoopProgress({ status: 'crafted', message: 'Prepared Sora loop prompt' });
+
+  const userDataDir = app.getPath('userData');
+  const videosDir = path.join(userDataDir, 'wormhole', 'card-videos');
+  await fs.promises.mkdir(videosDir, { recursive: true });
+
+  const videoCardId = createLoopVideoCardIdInternal();
+  const fileStem = `${videoCardId}-${provider}`;
+  const videoPath = path.join(videosDir, `${fileStem}.mp4`);
+  const referencePath = prepareSoraReferenceImageInternal(imagePath, videosDir, fileStem);
+
+  broadcastLoopProgress({ status: 'generating', message: `Generating with ${provider}...` });
+
+  const referenceBuffer = await fs.promises.readFile(referencePath);
+  const form = new FormData();
+  form.append('model', provider);
+  form.append('prompt', loopPrompt);
+  form.append('size', '1280x720');
+  form.append('seconds', '4');
+  form.append('input_reference', new Blob([new Uint8Array(referenceBuffer)], { type: 'image/jpeg' }), 'hapa-sora-reference.jpg');
+
+  const createResponse = await fetch(OPENAI_VIDEOS_ENDPOINT, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form as any,
+  });
+  const created = await createResponse.json().catch(() => null);
+  if (!createResponse.ok) {
+    const detail = created?.error?.message || created?.message || createResponse.statusText;
+    throw new Error(`OpenAI Sora create failed (${createResponse.status}): ${detail}`);
+  }
+  const videoId = String(created?.id || '').trim();
+  if (!videoId) throw new Error('OpenAI Sora did not return a video id');
+
+  await pollOpenAIVideoInternal(videoId, apiKey, broadcastLoopProgress);
+  const download = await fetch(`${OPENAI_VIDEOS_ENDPOINT}/${encodeURIComponent(videoId)}/content`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (!download.ok) {
+    const detail = await download.text().catch(() => download.statusText);
+    throw new Error(`OpenAI Sora download failed (${download.status}): ${detail.slice(0, 500)}`);
+  }
+  await fs.promises.writeFile(videoPath, Buffer.from(await download.arrayBuffer()));
+
+  const createdAt = new Date().toISOString();
+  const videoCardRecord = withCardRate({
+    cardId: videoCardId,
+    name: `${cardName} - Sora Loop #${imageOrder + 1}`,
+    title: `${cardName} - Sora Loop #${imageOrder + 1}`,
+    mediaKind: 'video',
+    subType: 'loop-video',
+    mediaLocalPath: videoPath,
+    createdAt,
+    parentCardId,
+    parentType: 'image',
+    sourceImage: {
+      cardId: imageId,
+      imageId,
+      imagePath,
+      localPath: imagePath,
+      craftedPrompt: originalPrompt,
+    },
+    generationParams: {
+      model: provider,
+      provider: 'OpenAI',
+      jobId: videoId,
+      loopMode: true,
+      loopPrompt,
+      durationSeconds: 4,
+      size: '1280x720',
+      referenceImagePath: referencePath,
+    },
+  }, {
+    cardId: videoCardId,
+    task: 'card-loop-video',
+    provider: 'OpenAI',
+    model: provider,
+    prompt: loopPrompt,
+    generatedAt: createdAt,
+    parameters: {
+      durationSeconds: 4,
+      size: '1280x720',
+      resolution: '720p',
+      loopMode: true,
+      sourceImage: true,
+    },
+  });
+
+  await createCore(videoCardId);
+  await appendToCore(videoCardId, JSON.stringify(videoCardRecord));
+  await createCore(CARD_LIBRARY_CORE_NAME).catch(() => undefined);
+  await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify({
+    type: 'card-index',
+    cardId: videoCardId,
+    name: videoCardRecord.name,
+    mediaKind: 'video',
+    subType: 'loop-video',
+    createdAt,
+    parentCardId,
+    coreName: videoCardId,
+    thumbnail: imagePath,
+    mediaLocalPath: videoPath,
+    cardRecord: videoCardRecord,
+  }));
+
+  emitCardEvent('CARD_CREATED', {
+    id: videoCardId,
+    type: 'standard',
+    mediaKind: 'video',
+    name: videoCardRecord.name,
+    parentId: parentCardId,
+    createdAt,
+  });
+
+  const childEntry = {
+    type: 'loop-video',
+    cardId: videoCardId,
+    videoPath,
+    label: 'Loop Video',
+    createdAt,
+  };
+
+  try {
+    const libraryRecords = await readCore(CARD_LIBRARY_CORE_NAME);
+    let parentIndexEntry: any = null;
+
+    for (let i = libraryRecords.length - 1; i >= 0; i--) {
+      const raw = libraryRecords[i];
+      if (!raw || typeof raw !== 'string') continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed.type === 'card-index' && parsed.cardId === parentCardId) {
+          parentIndexEntry = parsed;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (parentIndexEntry) {
+      const updatedEntry = {
+        ...parentIndexEntry,
+        cardRecord: {
+          ...(parentIndexEntry.cardRecord || {}),
+          children: [
+            ...((parentIndexEntry.cardRecord?.children) || []),
+            childEntry,
+          ],
+        },
+        updatedAt: createdAt,
+      };
+      await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify(updatedEntry));
+    }
+
+    try {
+      const parentRecords = await readCore(parentCardId);
+      let parentCardData: any = null;
+
+      for (let i = parentRecords.length - 1; i >= 0; i--) {
+        const raw = parentRecords[i];
+        if (!raw || typeof raw !== 'string') continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed.type === 'card-state' && parsed.card) {
+            parentCardData = parsed.card;
+            break;
+          }
+          if (parsed.cardId || parsed.type === 'card' || parsed.id) {
+            parentCardData = parsed;
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (parentCardData) {
+        const updatedParentCard = {
+          ...parentCardData,
+          children: [
+            ...((parentCardData.children) || []),
+            childEntry,
+          ],
+          updatedAt: createdAt,
+        };
+        await appendToCore(parentCardId, JSON.stringify(updatedParentCard));
+      }
+    } catch (coreErr: any) {
+      console.log('[LoopVideo] Parent core update skipped:', coreErr?.message || coreErr);
+    }
+  } catch (parentErr: any) {
+    console.warn('[LoopVideo] Could not update parent card children:', parentErr.message);
+  }
+
+  broadcastLoopProgress({ status: 'complete', message: 'Sora loop video created!' });
+  return {
+    success: true,
+    videoCardId,
+    videoPath,
+    loopPrompt,
+    parentCardId,
+    imageId,
+    provider,
+    jobId: videoId,
+  };
+};
+
+const registerExternalLoopVideoCardInternal = async (
+  {
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+    videoCardId,
+    videoPath,
+    loopPrompt,
+    providerId,
+    providerLabel,
+    model,
+    jobId,
+    referenceImagePath,
+    costUsd,
+    costCurrency,
+    costNote,
+  }: {
+    parentCardId: string;
+    imageId: string;
+    imagePath: string;
+    originalPrompt: string;
+    cardName: string;
+    imageOrder: number;
+    videoCardId: string;
+    videoPath: string;
+    loopPrompt: string;
+    providerId: LoopVideoProvider;
+    providerLabel: string;
+    model: string;
+    jobId: string;
+    referenceImagePath?: string;
+    costUsd?: number;
+    costCurrency?: string;
+    costNote?: string;
+  },
+) => {
+  const createdAt = new Date().toISOString();
+  const costWasReported = typeof costNote === 'string' && costNote.toLowerCase().includes('reported');
+  const videoCardRecord = withCardRate({
+    cardId: videoCardId,
+    name: `${cardName} - ${providerLabel} Loop #${imageOrder + 1}`,
+    title: `${cardName} - ${providerLabel} Loop #${imageOrder + 1}`,
+    mediaKind: 'video',
+    subType: 'loop-video',
+    mediaLocalPath: videoPath,
+    createdAt,
+    parentCardId,
+    parentType: 'image',
+    sourceImage: {
+      cardId: imageId,
+      imageId,
+      imagePath,
+      localPath: imagePath,
+      craftedPrompt: originalPrompt,
+    },
+    generationParams: {
+      model,
+      provider: providerLabel,
+      providerId,
+      jobId,
+      loopMode: true,
+      loopPrompt,
+      durationSeconds: 4,
+      size: '1280x720',
+      referenceImagePath,
+      costUsd,
+      costCurrency,
+      costNote,
+    },
+  }, {
+    cardId: videoCardId,
+    task: 'card-loop-video',
+    provider: providerId,
+    model,
+    prompt: loopPrompt,
+    generatedAt: createdAt,
+    parameters: {
+      durationSeconds: 4,
+      size: '1280x720',
+      resolution: '720p',
+      loopMode: true,
+      sourceImage: true,
+      referenceImagePath,
+    },
+    reportedCostUsd: costWasReported ? costUsd : undefined,
+    telemetry: {
+      costUsd,
+      costCurrency,
+      costNote,
+      provider: providerId,
+      modelPath: model,
+      completedAt: createdAt,
+    },
+  });
+
+  await createCore(videoCardId);
+  await appendToCore(videoCardId, JSON.stringify(videoCardRecord));
+  await createCore(CARD_LIBRARY_CORE_NAME).catch(() => undefined);
+  await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify({
+    type: 'card-index',
+    cardId: videoCardId,
+    name: videoCardRecord.name,
+    mediaKind: 'video',
+    subType: 'loop-video',
+    createdAt,
+    parentCardId,
+    coreName: videoCardId,
+    thumbnail: imagePath,
+    mediaLocalPath: videoPath,
+    cardRecord: videoCardRecord,
+  }));
+
+  emitCardEvent('CARD_CREATED', {
+    id: videoCardId,
+    type: 'standard',
+    mediaKind: 'video',
+    name: videoCardRecord.name,
+    parentId: parentCardId,
+    createdAt,
+  });
+
+  const childEntry = {
+    type: 'loop-video',
+    cardId: videoCardId,
+    videoPath,
+    label: 'Loop Video',
+    provider: providerId,
+    createdAt,
+  };
+
+  try {
+    const libraryRecords = await readCore(CARD_LIBRARY_CORE_NAME);
+    let parentIndexEntry: any = null;
+
+    for (let i = libraryRecords.length - 1; i >= 0; i--) {
+      const raw = libraryRecords[i];
+      if (!raw || typeof raw !== 'string') continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed.type === 'card-index' && parsed.cardId === parentCardId) {
+          parentIndexEntry = parsed;
+          break;
+        }
+      } catch {
+        // ignore malformed historical records
+      }
+    }
+
+    if (parentIndexEntry) {
+      const updatedEntry = {
+        ...parentIndexEntry,
+        cardRecord: {
+          ...(parentIndexEntry.cardRecord || {}),
+          children: [
+            ...((parentIndexEntry.cardRecord?.children) || []),
+            childEntry,
+          ],
+        },
+        updatedAt: createdAt,
+      };
+      await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify(updatedEntry));
+    }
+
+    try {
+      const parentRecords = await readCore(parentCardId);
+      let parentCardData: any = null;
+
+      for (let i = parentRecords.length - 1; i >= 0; i--) {
+        const raw = parentRecords[i];
+        if (!raw || typeof raw !== 'string') continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed.type === 'card-state' && parsed.card) {
+            parentCardData = parsed.card;
+            break;
+          }
+          if (parsed.cardId || parsed.type === 'card' || parsed.id) {
+            parentCardData = parsed;
+            break;
+          }
+        } catch {
+          // ignore malformed historical records
+        }
+      }
+
+      if (parentCardData) {
+        const updatedParentCard = {
+          ...parentCardData,
+          children: [
+            ...((parentCardData.children) || []),
+            childEntry,
+          ],
+          updatedAt: createdAt,
+        };
+        await appendToCore(parentCardId, JSON.stringify(updatedParentCard));
+      }
+    } catch (coreErr: any) {
+      console.log('[LoopVideo] Parent core update skipped:', coreErr?.message || coreErr);
+    }
+  } catch (parentErr: any) {
+    console.warn('[LoopVideo] Could not update parent card children:', parentErr?.message || parentErr);
+  }
+
+  return {
+    success: true,
+    videoCardId,
+    videoPath,
+    loopPrompt,
+    parentCardId,
+    imageId,
+    provider: providerId,
+    jobId,
+    costUsd,
+    costCurrency,
+    costNote,
+  };
+};
+
+const createLoopVideoForImageWithXaiGrokImagineInternal = async (
+  {
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+  }: {
+    parentCardId: string;
+    imageId: string;
+    imagePath: string;
+    originalPrompt: string;
+    cardName: string;
+    imageOrder: number;
+  },
+) => {
+  const broadcastLoopProgress = (data: any) => {
+    try {
+      const [mainWin] = BrowserWindow.getAllWindows();
+      if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+        mainWin.webContents.send('loop-video-progress', { imageId, ...data });
+      }
+    } catch {
+      // Window may be gone during long generation.
+    }
+  };
+
+  const apiKey = getXaiApiKeyInternal();
+  if (!apiKey) throw new Error('xAI API Key not found. Please configure it in Settings or XAI_API_KEY.');
+  if (!imagePath || !fs.existsSync(imagePath)) {
+    throw new Error(`Source image not found: ${imagePath || '(empty)'}`);
+  }
+
+  const loopPrompt = buildLocalLoopVideoPromptInternal(originalPrompt, cardName);
+  broadcastLoopProgress({ status: 'crafted', message: 'Prepared xAI Grok Imagine loop prompt' });
+
+  const userDataDir = app.getPath('userData');
+  const videosDir = path.join(userDataDir, 'wormhole', 'card-videos');
+  await fs.promises.mkdir(videosDir, { recursive: true });
+
+  const videoCardId = createLoopVideoCardIdInternal();
+  const result = await generateXaiGrokImagineLoopVideo({
+    sourceImagePath: imagePath,
+    outputDir: videosDir,
+    fileStem: videoCardId,
+    prompt: loopPrompt,
+    apiKey,
+    durationSeconds: 4,
+    onProgress: broadcastLoopProgress,
+    log: (message) => console.log(message),
+  });
+
+  const registered = await registerExternalLoopVideoCardInternal({
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+    videoCardId,
+    videoPath: result.videoPath,
+    loopPrompt,
+    providerId: 'xai-grok-imagine',
+    providerLabel: 'xAI Grok Imagine',
+    model: result.model,
+    jobId: result.jobId,
+    referenceImagePath: result.referenceImagePath,
+    costUsd: result.costUsd,
+    costCurrency: result.costCurrency,
+    costNote: result.costNote,
+  });
+  broadcastLoopProgress({ status: 'complete', message: 'xAI Grok Imagine loop video created!' });
+  return registered;
+};
+
+const createLoopVideoForImageWithOpenRouterVeoInternal = async (
+  {
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+  }: {
+    parentCardId: string;
+    imageId: string;
+    imagePath: string;
+    originalPrompt: string;
+    cardName: string;
+    imageOrder: number;
+  },
+) => {
+  const broadcastLoopProgress = (data: any) => {
+    try {
+      const [mainWin] = BrowserWindow.getAllWindows();
+      if (mainWin && !mainWin.isDestroyed() && mainWin.webContents && !mainWin.webContents.isDestroyed()) {
+        mainWin.webContents.send('loop-video-progress', { imageId, ...data });
+      }
+    } catch {
+      // Window may be gone during long generation.
+    }
+  };
+
+  const apiKey = getOpenRouterApiKeyInternal();
+  if (!apiKey) throw new Error('OpenRouter API Key not found. Please configure it in Settings or OPENROUTER_API_KEY.');
+  if (!imagePath || !fs.existsSync(imagePath)) {
+    throw new Error(`Source image not found: ${imagePath || '(empty)'}`);
+  }
+
+  const loopPrompt = buildLocalLoopVideoPromptInternal(originalPrompt, cardName);
+  broadcastLoopProgress({ status: 'crafted', message: 'Prepared OpenRouter Veo 3.1 loop prompt' });
+
+  const userDataDir = app.getPath('userData');
+  const videosDir = path.join(userDataDir, 'wormhole', 'card-videos');
+  await fs.promises.mkdir(videosDir, { recursive: true });
+
+  const videoCardId = createLoopVideoCardIdInternal();
+  const result = await generateOpenRouterVeo31LoopVideo({
+    sourceImagePath: imagePath,
+    outputDir: videosDir,
+    fileStem: videoCardId,
+    prompt: loopPrompt,
+    apiKey,
+    durationSeconds: 4,
+    onProgress: broadcastLoopProgress,
+    log: (message) => console.log(message),
+  });
+
+  const registered = await registerExternalLoopVideoCardInternal({
+    parentCardId,
+    imageId,
+    imagePath,
+    originalPrompt,
+    cardName,
+    imageOrder,
+    videoCardId,
+    videoPath: result.videoPath,
+    loopPrompt,
+    providerId: 'openrouter-veo-3.1',
+    providerLabel: 'OpenRouter Veo 3.1',
+    model: result.model,
+    jobId: result.jobId,
+    referenceImagePath: result.referenceImagePath,
+    costUsd: result.costUsd,
+    costCurrency: result.costCurrency,
+    costNote: result.costNote,
+  });
+  broadcastLoopProgress({ status: 'complete', message: 'OpenRouter Veo 3.1 loop video created!' });
+  return registered;
+};
+
+const createLoopVideoForImageWithProviderInternal = async (
+  params: {
+    parentCardId: string;
+    imageId: string;
+    imagePath: string;
+    originalPrompt: string;
+    cardName: string;
+    imageOrder: number;
+  },
+  provider: LoopVideoProvider,
+) => {
+  if (provider === 'hapa-ltx') return createLoopVideoForImageWithLocalLtxInternal(params);
+  if (provider === 'sora-2' || provider === 'sora-2-pro') {
+    return createLoopVideoForImageWithOpenAISoraInternal({ ...params, provider });
+  }
+  if (provider === 'xai-grok-imagine') return createLoopVideoForImageWithXaiGrokImagineInternal(params);
+  if (provider === 'openrouter-veo-3.1') return createLoopVideoForImageWithOpenRouterVeoInternal(params);
+  return createLoopVideoForImageWithLocalLtxInternal(params);
+};
+
+const getNestedCardDataForImageInternal = (cardRecord: any): any | null => {
+  if (!cardRecord || typeof cardRecord !== 'object') return null;
+  if (cardRecord.cardData && typeof cardRecord.cardData === 'object') {
+    return cardRecord.cardData;
+  }
+  return null;
+};
+
+const normalizeCardImageSourceRecordInternal = (rawRecord: any): any | null => {
+  if (!rawRecord || typeof rawRecord !== 'object') return null;
+  if (rawRecord.type === 'card-state' && rawRecord.card && typeof rawRecord.card === 'object') {
+    return rawRecord.card;
+  }
+  return rawRecord;
+};
+
+const getPromptableTextForImageInternal = (cardRecord: any): string => {
+  const cardData = getNestedCardDataForImageInternal(cardRecord);
+  const parts = [
+    typeof cardRecord?.text === 'string' ? cardRecord.text : '',
+    typeof cardRecord?.content === 'string' ? cardRecord.content : '',
+    typeof cardRecord?.summary === 'string' ? cardRecord.summary : '',
+    typeof cardRecord?.description === 'string' ? cardRecord.description : '',
+    typeof cardRecord?.messageContent === 'string' ? cardRecord.messageContent : '',
+    typeof cardRecord?.lore === 'string' ? cardRecord.lore : '',
+    typeof cardData?.text === 'string' ? cardData.text : '',
+    typeof cardData?.content === 'string' ? cardData.content : '',
+    typeof cardData?.summary === 'string' ? cardData.summary : '',
+    typeof cardData?.description === 'string' ? cardData.description : '',
+    typeof cardData?.messageContent === 'string' ? cardData.messageContent : '',
+    typeof cardData?.lore === 'string' ? cardData.lore : '',
+  ]
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  return parts.join('\n\n').slice(0, 4000);
+};
+
+const getPromptableTagsForImageInternal = (cardRecord: any): string[] => {
+  const cardData = getNestedCardDataForImageInternal(cardRecord);
+  const values = [
+    ...(Array.isArray(cardRecord?.tags) ? cardRecord.tags : []),
+    ...(Array.isArray(cardRecord?.keyTerms) ? cardRecord.keyTerms : []),
+    ...(Array.isArray(cardRecord?.keywords) ? cardRecord.keywords : []),
+    ...(Array.isArray(cardData?.tags) ? cardData.tags : []),
+    ...(Array.isArray(cardData?.keyTerms) ? cardData.keyTerms : []),
+    ...(Array.isArray(cardData?.keywords) ? cardData.keywords : []),
+  ];
+
+  return Array.from(
+    new Set(
+      values
+        .map((value) => String(value || '').trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 30);
+};
+
+const buildCardContextForImageInternal = (
+  task: CardImageQueueTask,
+  cardRecord: any,
+): GenerateImageCardContextInput => {
+  const cardData = getNestedCardDataForImageInternal(cardRecord);
+  const name =
+    String(cardRecord?.name || cardRecord?.title || cardData?.name || cardData?.title || task.cardName || task.cardId || task.coreName || '').trim() ||
+    'Untitled';
+
+  return {
+    name,
+    mediaKind: String(cardRecord?.mediaKind || cardRecord?.mediaType || cardData?.mediaKind || '').trim() || undefined,
+    text: getPromptableTextForImageInternal(cardRecord) || undefined,
+    tags: getPromptableTagsForImageInternal(cardRecord),
+    messageContent:
+      typeof cardRecord?.messageContent === 'string' && cardRecord.messageContent.trim().length > 0
+        ? cardRecord.messageContent.trim()
+        : typeof cardData?.messageContent === 'string' && cardData.messageContent.trim().length > 0
+          ? cardData.messageContent.trim()
+          : undefined,
+  };
+};
+
+const getImageChildrenInternal = (cardRecord: any): any[] => {
+  const cardData = getNestedCardDataForImageInternal(cardRecord);
+  return Array.isArray(cardRecord?.children)
+    ? cardRecord.children.filter((child: any) => child && child.type === 'image')
+    : Array.isArray(cardData?.children)
+      ? cardData.children.filter((child: any) => child && child.type === 'image')
+      : [];
+};
+
+const getLatestCardLibraryEntryInternal = async (cardId: string): Promise<any | null> => {
+  const records = await readCore(CARD_LIBRARY_CORE_NAME);
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const raw = records[i];
+    if (!raw || typeof raw !== 'string') continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.type === 'card-index' && parsed.cardId === cardId) {
+        return parsed;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+};
+
+const getExistingImageSeriesStateInternal = async (cardRecord: any): Promise<{
+  currentImageCount: number;
+  previousPrompt?: string;
+  previousImagePath?: string;
+  lastImageId?: string;
+}> => {
+  const cardData = getNestedCardDataForImageInternal(cardRecord);
+  const imageChildren = getImageChildrenInternal(cardRecord);
+  if (imageChildren.length > 0) {
+    const lastChild = imageChildren[imageChildren.length - 1];
+    const lastImageId = String(lastChild?.cardId || '').trim() || undefined;
+    const childRecord = lastImageId ? await getLatestCoreRecord(lastImageId) : null;
+    return {
+      currentImageCount: imageChildren.length,
+      previousPrompt:
+        typeof childRecord?.generationPrompt === 'string' ? childRecord.generationPrompt : undefined,
+      previousImagePath:
+        typeof childRecord?.wormhole?.ingest?.originalPath === 'string'
+          ? childRecord.wormhole.ingest.originalPath
+          : typeof childRecord?.image?.localPath === 'string'
+            ? childRecord.image.localPath
+            : typeof childRecord?.mediaLocalPath === 'string'
+              ? childRecord.mediaLocalPath
+              : undefined,
+      lastImageId,
+    };
+  }
+
+  const legacyImages = Array.isArray(cardRecord?.imageSet?.images) ? cardRecord.imageSet.images : [];
+  if (legacyImages.length > 0) {
+    const lastLegacy = legacyImages[legacyImages.length - 1];
+    return {
+      currentImageCount: legacyImages.length,
+      previousPrompt:
+        typeof lastLegacy?.craftedPrompt === 'string' ? lastLegacy.craftedPrompt : undefined,
+      previousImagePath:
+        typeof lastLegacy?.localPath === 'string' ? lastLegacy.localPath : undefined,
+    };
+  }
+
+  if (typeof cardRecord?.image?.localPath === 'string' && cardRecord.image.localPath.trim().length > 0) {
+    return {
+      currentImageCount: 1,
+      previousImagePath: cardRecord.image.localPath,
+    };
+  }
+
+  if (typeof cardData?.image?.localPath === 'string' && cardData.image.localPath.trim().length > 0) {
+    return {
+      currentImageCount: 1,
+      previousImagePath: cardData.image.localPath,
+    };
+  }
+
+  if (
+    typeof cardRecord?.mediaPrompts?.generated_image_local === 'string' &&
+    cardRecord.mediaPrompts.generated_image_local.trim().length > 0
+  ) {
+    return {
+      currentImageCount: 1,
+      previousPrompt:
+        typeof cardRecord?.mediaPrompts?.generated_image_prompt === 'string'
+          ? cardRecord.mediaPrompts.generated_image_prompt
+          : undefined,
+      previousImagePath: cardRecord.mediaPrompts.generated_image_local,
+    };
+  }
+
+  return { currentImageCount: 0 };
+};
+
+const attachGeneratedImageToCardInternal = async (params: {
+  task: CardImageQueueTask;
+  parentRecord: any;
+  result: GenerateImageForCardResult;
+  imageNumber: number;
+  continuationOf?: string;
+}): Promise<{
+  parentRecord: any;
+  completion: {
+    cardId: string;
+    parentCardId: string;
+    cardName?: string;
+    imageCardId: string;
+    imageLocalPath: string;
+    outputPreviewPath?: string;
+    outputPreviewKind?: 'image' | 'video' | 'audio' | 'card';
+    outputPreviewText?: string;
+    completedAt: string;
+    imageNumber: number;
+    provider: CardImageProvider;
+    telemetry?: QueueOutputTelemetryInternal;
+  };
+}> => {
+  const { task, parentRecord, result, imageNumber, continuationOf } = params;
+  const parentCardId = String(parentRecord?.cardId || task.cardId || task.coreName || '').trim();
+  const parentCoreName = String(task.coreName || parentCardId).trim();
+  const parentName =
+    String(parentRecord?.name || parentRecord?.title || task.cardName || parentCardId).trim() || 'Untitled';
+  const now = new Date().toISOString();
+  const imageCardId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+  const imageUrl = toFileUrl(result.localPath);
+  const parentTags = Array.isArray(parentRecord?.tags) ? parentRecord.tags.slice(0, 5) : [];
+  const runAttachStep = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error: any) {
+      const message = error?.message || String(error);
+      throw new Error(`[${step}] ${message}`);
+    }
+  };
+
+  const imageCardRecord = withCardRate({
+    id: imageCardId,
+    cardId: imageCardId,
+    type: 'card',
+    mediaType: 'image',
+    mediaKind: 'image',
+    subType: 'generated',
+    parentId: parentCardId,
+    parentCardId,
+    children: [],
+    name: `${parentName} - Image #${imageNumber}`,
+    title: `${parentName} - Image #${imageNumber}`,
+    mediaLocalPath: result.localPath,
+    image: {
+      localPath: result.localPath,
+      url: imageUrl,
+      imageUrl,
+      mimeType: result.mimeType,
+    },
+    imageUrl,
+    url: imageUrl,
+    wormhole: {
+      ingest: {
+        originalPath: result.localPath,
+        mimeType: result.mimeType,
+      },
+    },
+    generationPrompt: result.craftedPrompt,
+    generationModel: result.provider,
+    generationIndex: imageNumber,
+    seriesContext: continuationOf
+      ? {
+          previousPrompt: result.craftedPrompt,
+          continuationOf,
+        }
+      : undefined,
+    tags: ['generated', 'ai-image', ...parentTags],
+    createdAt: now,
+    updatedAt: now,
+  }, {
+    cardId: imageCardId,
+    task: 'card-image-generation',
+    provider: result.provider,
+    model: result.model || result.telemetry?.modelPath || result.provider,
+    prompt: result.craftedPrompt,
+    generatedAt: now,
+    parameters: {
+      width: 1024,
+      height: 1024,
+      images: 1,
+      mimeType: result.mimeType,
+    },
+    telemetry: result.telemetry,
+  });
+
+  await runAttachStep('attach:create-image-core', () => createCore(imageCardId));
+  await runAttachStep('attach:append-image-core', () => appendToCore(imageCardId, JSON.stringify(imageCardRecord)));
+
+  await runAttachStep('attach:ensure-card-library-core', () => createCore(CARD_LIBRARY_CORE_NAME));
+  await runAttachStep('attach:append-image-library-entry', () =>
+    appendToCore(
+      CARD_LIBRARY_CORE_NAME,
+      JSON.stringify({
+        type: 'card-index',
+        cardId: imageCardId,
+        name: imageCardRecord.name,
+        mediaKind: 'image',
+        subType: 'generated',
+        createdAt: now,
+        updatedAt: now,
+        parentCardId,
+        coreName: imageCardId,
+        thumbnail: imageUrl,
+        mediaLocalPath: result.localPath,
+        cardRecord: imageCardRecord,
+      }),
+    ),
+  );
+
+  await runAttachStep('attach:emit-image-created', () =>
+    emitCardEvent('CARD_CREATED', {
+      id: imageCardId,
+      type: 'standard',
+      mediaKind: 'image',
+      name: imageCardRecord.name,
+      parentId: parentCardId,
+      createdAt: now,
+      metadata: {
+        coreName: imageCardId,
+        thumbnail: imageUrl,
+        mediaLocalPath: result.localPath,
+        parentCardId,
+        mediaKind: 'image',
+        name: imageCardRecord.name,
+        createdAt: now,
+        updatedAt: now,
+      },
+    }),
+  );
+
+  const updatedParentRecord = {
+    ...parentRecord,
+    updatedAt: now,
+    thumbnail: parentRecord?.thumbnail || imageUrl,
+    children: [
+      ...(Array.isArray(parentRecord?.children) ? parentRecord.children : []),
+      {
+        cardId: imageCardId,
+        type: 'image',
+        label: `Image #${imageNumber}`,
+        imageUrl,
+        createdAt: now,
+      },
+    ],
+  };
+
+  await runAttachStep('attach:append-parent-core', () => appendToCore(parentCoreName, JSON.stringify(updatedParentRecord)));
+  await runAttachStep('attach:emit-parent-updated', () =>
+    emitCardEvent('CARD_UPDATED', {
+      id: parentCardId,
+      type: 'standard',
+      mediaKind: updatedParentRecord.mediaKind,
+      name: updatedParentRecord.name || updatedParentRecord.title,
+      parentId: updatedParentRecord.parentCardId,
+      createdAt: updatedParentRecord.createdAt || now,
+      metadata: {
+        coreName: parentCoreName,
+        thumbnail: updatedParentRecord.thumbnail || imageUrl,
+        mediaLocalPath: typeof updatedParentRecord.mediaLocalPath === 'string' ? updatedParentRecord.mediaLocalPath : undefined,
+        parentCardId: typeof updatedParentRecord.parentCardId === 'string' ? updatedParentRecord.parentCardId : undefined,
+        mediaKind: typeof updatedParentRecord.mediaKind === 'string' ? updatedParentRecord.mediaKind : undefined,
+        name: updatedParentRecord.name || updatedParentRecord.title,
+        createdAt: updatedParentRecord.createdAt || now,
+        updatedAt: now,
+      },
+    }),
+  );
+
+  const parentLibraryEntry = await runAttachStep('attach:read-parent-library-entry', () => getLatestCardLibraryEntryInternal(parentCardId));
+  if (parentLibraryEntry) {
+    await runAttachStep('attach:append-parent-library-entry', () =>
+      appendToCore(
+        CARD_LIBRARY_CORE_NAME,
+        JSON.stringify({
+          ...parentLibraryEntry,
+          updatedAt: now,
+          thumbnail: parentLibraryEntry.thumbnail || imageUrl,
+          cardRecord: updatedParentRecord,
+        }),
+      ),
+    );
+  }
+
+  return {
+    parentRecord: updatedParentRecord,
+    completion: {
+      cardId: parentCardId,
+      parentCardId,
+      cardName: parentName,
+      imageCardId,
+      imageLocalPath: result.localPath,
+      outputPreviewPath: result.localPath,
+      outputPreviewKind: 'image',
+      outputPreviewText: result.craftedPrompt,
+      completedAt: now,
+      imageNumber,
+      provider: result.provider,
+      telemetry: result.telemetry,
+    },
+  };
+};
+
+const getCardImageProviderOrderInternal = (
+  primary: CardImageProvider,
+  allowFallback: boolean,
+  paidBlast = false,
+): CardImageProvider[] => {
+  if (!allowFallback) return [primary];
+  const candidates: CardImageProvider[] = paidBlast
+    ? [primary, 'openai-image', 'gemini', 'hapa-media', 'hapa-ltx', 'local-vision']
+    : [primary, 'hapa-ltx', 'hapa-media', 'openai-image', 'gemini', 'local-vision'];
+  return Array.from(new Set(candidates));
+};
+
+const processCardImageQueueTaskInternal = async (
+  task: CardImageQueueTask,
+  reporter: (progress: CardImageQueueProgress) => void,
+) => {
+  const parentCoreName = String(task.coreName || task.cardId || '').trim();
+  const parentRecord = normalizeCardImageSourceRecordInternal(
+    parentCoreName ? await getLatestCoreRecord(parentCoreName) : null,
+  );
+  if (!parentRecord) {
+    return {
+      status: 'skipped' as const,
+      generatedCount: 0,
+      message: 'Card record not found',
+    };
+  }
+
+  const cardContext = buildCardContextForImageInternal(task, parentRecord);
+  const seriesState = await getExistingImageSeriesStateInternal(parentRecord);
+  reporter({
+    stage: 'ready',
+    cardName: cardContext.name,
+    currentImageCount: seriesState.currentImageCount,
+    targetImagesPerCard: task.targetImagesPerCard,
+    generatedThisTask: 0,
+  });
+
+  if (seriesState.currentImageCount >= task.targetImagesPerCard) {
+    return {
+      status: 'skipped' as const,
+      generatedCount: 0,
+      message: 'Target image count already satisfied',
+    };
+  }
+
+  let workingParentRecord = parentRecord;
+  let currentImageCount = seriesState.currentImageCount;
+  let previousPrompt = seriesState.previousPrompt;
+  let previousImagePath = seriesState.previousImagePath;
+  let continuationOf = seriesState.lastImageId;
+  let generatedCount = 0;
+  const completions: Array<{
+    cardId: string;
+    parentCardId: string;
+    cardName?: string;
+    imageCardId: string;
+    imageLocalPath: string;
+    outputPreviewPath?: string;
+    outputPreviewKind?: 'image' | 'video' | 'audio' | 'card';
+    outputPreviewText?: string;
+    completedAt: string;
+    imageNumber: number;
+    provider: CardImageProvider;
+    telemetry?: QueueOutputTelemetryInternal;
+  }> = [];
+
+  while (currentImageCount < task.targetImagesPerCard) {
+    const nextImageNumber = currentImageCount + 1;
+    const providers = getCardImageProviderOrderInternal(task.provider, task.allowFallback, task.paidBlast === true && task.maxQueue === true);
+    let lastError: Error | null = null;
+    let generationResult: GenerateImageForCardResult | null = null;
+    const outputStartedAt = new Date().toISOString();
+    const outputStartedMs = Date.now();
+
+    for (const provider of providers) {
+      try {
+        reporter({
+          stage: 'generating',
+          message: `Generating image #${nextImageNumber} with ${provider}`,
+          cardName: cardContext.name,
+          currentImageCount,
+          targetImagesPerCard: task.targetImagesPerCard,
+          currentImageNumber: nextImageNumber,
+          generatedThisTask: generatedCount,
+        });
+        generationResult = await generateImageForCardInternal({
+          cardContext,
+          provider,
+          seriesContext: {
+            imageNumber: nextImageNumber,
+            previousPrompt,
+            previousImagePath,
+          },
+        });
+        break;
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+
+    if (!generationResult) {
+      throw lastError || new Error('Image generation failed for all providers');
+    }
+
+    reporter({
+      stage: 'attaching',
+      message: `Attaching image #${nextImageNumber}`,
+      cardName: cardContext.name,
+      currentImageCount,
+      targetImagesPerCard: task.targetImagesPerCard,
+      currentImageNumber: nextImageNumber,
+      generatedThisTask: generatedCount,
+    });
+
+    const attached = await attachGeneratedImageToCardInternal({
+      task,
+      parentRecord: workingParentRecord,
+      result: generationResult,
+      imageNumber: nextImageNumber,
+      continuationOf,
+    });
+
+    workingParentRecord = attached.parentRecord;
+    currentImageCount += 1;
+    generatedCount += 1;
+    previousPrompt = generationResult.craftedPrompt;
+    previousImagePath = generationResult.localPath;
+    continuationOf = attached.completion.imageCardId;
+    completions.push({
+      ...attached.completion,
+      telemetry: {
+        ...(generationResult.telemetry || {}),
+        durationMs: Date.now() - outputStartedMs,
+        startedAt: generationResult.telemetry?.startedAt || outputStartedAt,
+        completedAt: attached.completion.completedAt,
+      },
+    });
+
+    reporter({
+      stage: 'completed-image',
+      message: `Completed image #${nextImageNumber}`,
+      cardName: cardContext.name,
+      currentImageCount,
+      targetImagesPerCard: task.targetImagesPerCard,
+      currentImageNumber: nextImageNumber,
+      generatedThisTask: generatedCount,
+    });
+  }
+
+  return {
+    status: 'processed' as const,
+    generatedCount,
+    completions,
+  };
+};
+
+const emitCardImageQueueStatusToRendererInternal = (status: CardImageQueueStatus) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('card-image-queue:status', status);
+  }
+};
+
+let cardImageQueueBridgePromise: Promise<void> | null = null;
+
+const setupCardImageQueueBridgeInternal = async (): Promise<void> => {
+  if (cardImageQueueBridgePromise) {
+    await cardImageQueueBridgePromise;
+    return;
+  }
+
+  cardImageQueueBridgePromise = (async () => {
+    const queue = await initCardImageQueue();
+    queue.setProcessor(processCardImageQueueTaskInternal);
+    queue.setStatusListener((status) => {
+      emitCardImageQueueStatusToRendererInternal(status);
+    });
+    emitCardImageQueueStatusToRendererInternal(await queue.getStatus());
+  })().catch((error) => {
+    cardImageQueueBridgePromise = null;
+    throw error;
+  });
+
+  await cardImageQueueBridgePromise;
+};
+
+const getLoopVideoPathFromRecordInternal = (record: any): string | undefined => {
+  const cardData = record?.cardData && typeof record.cardData === 'object' ? record.cardData : null;
+  const mediaPrompts = record?.mediaPrompts || record?.media_prompts || cardData?.mediaPrompts || cardData?.media_prompts || {};
   const candidates = [
+    record?.loopVideoLocalPath,
+    record?.loopVideo?.localPath,
+    record?.video?.localPath,
+    mediaPrompts?.generated_video_local,
+    mediaPrompts?.generated_video_path,
+  ];
+
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+
+  const children = [
+    ...(Array.isArray(record?.children) ? record.children : []),
+    ...(Array.isArray(cardData?.children) ? cardData.children : []),
+  ];
+  const loopChild = children.find((child: any) => {
+    if (!child || typeof child !== 'object') return false;
+    return child.type === 'loop-video' || child.subType === 'loop-video';
+  });
+  const childPath = loopChild?.videoPath || loopChild?.localPath || loopChild?.mediaLocalPath || loopChild?.path;
+  return typeof childPath === 'string' && childPath.trim() ? childPath.trim() : undefined;
+};
+
+const cardLoopTaskAlreadyHasVideoInternal = async (task: CardLoopQueueTask): Promise<string | undefined> => {
+  const ids = Array.from(new Set([task.parentCardId, task.cardId, task.imageId].filter(Boolean)));
+  for (const id of ids) {
+    const entry = await getLatestCardLibraryEntryInternal(id).catch(() => null);
+    const entryVideo = getLoopVideoPathFromRecordInternal(entry);
+    if (entryVideo) return entryVideo;
+    const entryRecordVideo = getLoopVideoPathFromRecordInternal(entry?.cardRecord);
+    if (entryRecordVideo) return entryRecordVideo;
+    const coreRecord = await getLatestCoreRecord(id).catch(() => null);
+    const coreVideo = getLoopVideoPathFromRecordInternal(coreRecord);
+    if (coreVideo) return coreVideo;
+  }
+  return undefined;
+};
+
+const getCardLoopProviderOrderInternal = (
+  primary: CardLoopQueueProvider,
+  allowFallback: boolean,
+  paidBlast = false,
+): CardLoopQueueProvider[] => {
+  if (!allowFallback) return [primary];
+  const paidProviders: CardLoopQueueProvider[] = ['sora-2', 'sora-2-pro', 'xai-grok-imagine', 'openrouter-veo-3.1'];
+  const candidates: CardLoopQueueProvider[] = paidBlast
+    ? [primary, ...paidProviders, 'hapa-ltx']
+    : [primary, 'hapa-ltx', ...paidProviders];
+  return Array.from(new Set<CardLoopQueueProvider>(candidates));
+};
+
+const getLoopVideoModelPathInternal = (provider: CardLoopQueueProvider): string => {
+  if (provider === 'hapa-ltx') return HAPA_LTX_MEDIUM_VIDEO_MODEL;
+  if (provider === 'xai-grok-imagine') return XAI_GROK_IMAGINE_VIDEO_MODEL;
+  if (provider === 'openrouter-veo-3.1') return OPENROUTER_VEO_31_MODEL;
+  return provider;
+};
+
+const getLoopVideoCostOverrideInternal = (
+  result: any,
+): Partial<Pick<QueueOutputTelemetryInternal, 'costUsd' | 'costCurrency' | 'costNote'>> | undefined => {
+  if (!result || typeof result !== 'object') return undefined;
+  const override: Partial<Pick<QueueOutputTelemetryInternal, 'costUsd' | 'costCurrency' | 'costNote'>> = {};
+  if (typeof result.costUsd === 'number') override.costUsd = result.costUsd;
+  if (typeof result.costCurrency === 'string') override.costCurrency = result.costCurrency;
+  if (typeof result.costNote === 'string') override.costNote = result.costNote;
+  return Object.keys(override).length > 0 ? override : undefined;
+};
+
+const processCardLoopQueueTaskInternal = async (
+  task: CardLoopQueueTask,
+  reporter: (progress: CardLoopQueueProgress) => void,
+) => {
+  const imagePath = String(task.imagePath || '').trim();
+  if (!imagePath || !fs.existsSync(imagePath)) {
+    throw new Error(`Source image not found: ${imagePath || '(empty)'}`);
+  }
+
+  const existingVideo = await cardLoopTaskAlreadyHasVideoInternal(task);
+  if (existingVideo) {
+    return {
+      status: 'skipped' as const,
+      provider: task.provider,
+      videoPath: existingVideo,
+      message: 'Loop video already exists for this card/image',
+    };
+  }
+
+  const providers = getCardLoopProviderOrderInternal(task.provider, task.allowFallback, task.paidBlast === true);
+  let lastError: Error | null = null;
+
+  for (const provider of providers) {
+    const startedAt = new Date().toISOString();
+    const startedMs = Date.now();
+    try {
+      reporter({
+        stage: 'generating',
+        message: `Generating 4-second loop with ${provider}`,
+        cardName: task.cardName,
+      });
+      const params = {
+        parentCardId: task.parentCardId || task.cardId,
+        imageId: task.imageId || task.cardId,
+        imagePath,
+        originalPrompt: task.originalPrompt || '',
+        cardName: task.cardName || task.cardId,
+        imageOrder: typeof task.imageOrder === 'number' ? task.imageOrder : 0,
+      };
+      const result = await createLoopVideoForImageWithProviderInternal(params, provider);
+      const modelPath = getLoopVideoModelPathInternal(provider);
+      reporter({
+        stage: 'complete',
+        message: `Loop video created with ${provider}`,
+        cardName: task.cardName,
+      });
+      return {
+        status: 'processed' as const,
+        provider,
+        videoCardId: result.videoCardId,
+        videoPath: result.videoPath,
+        loopPrompt: result.loopPrompt,
+        telemetry: withQueueTimingInternal(provider, modelPath, startedAt, startedMs, getLoopVideoCostOverrideInternal(result)),
+      };
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      reporter({
+        stage: 'provider-failed',
+        message: `${provider}: ${lastError.message}`,
+        cardName: task.cardName,
+      });
+    }
+  }
+
+  throw lastError || new Error('Loop generation failed for all providers');
+};
+
+const emitCardLoopQueueStatusToRendererInternal = (status: CardLoopQueueStatus) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('card-loop-queue:status', status);
+  }
+};
+
+let cardLoopQueueBridgePromise: Promise<void> | null = null;
+
+const setupCardLoopQueueBridgeInternal = async (): Promise<void> => {
+  if (cardLoopQueueBridgePromise) {
+    await cardLoopQueueBridgePromise;
+    return;
+  }
+
+  cardLoopQueueBridgePromise = (async () => {
+    const queue = await initCardLoopQueue();
+    queue.setProcessor(processCardLoopQueueTaskInternal);
+    queue.setStatusListener((status) => {
+      emitCardLoopQueueStatusToRendererInternal(status);
+    });
+    emitCardLoopQueueStatusToRendererInternal(await queue.getStatus());
+  })().catch((error) => {
+    cardLoopQueueBridgePromise = null;
+    throw error;
+  });
+
+  await cardLoopQueueBridgePromise;
+};
+
+const fetchNodeHealthInternal = async (
+  baseUrl: string,
+  token?: string,
+): Promise<{ ok: boolean; status?: number; message?: string; data?: any }> => {
+  const cleanBase = String(baseUrl || '').replace(/\/+$/g, '');
+  if (!cleanBase) return { ok: false, message: 'No base URL configured' };
+  const paths = ['/health', '/v1/health'];
+  for (const pathName of paths) {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 2500);
+    try {
+      const response = await fetch(`${cleanBase}${pathName}`, {
+        method: 'GET',
+        headers: token ? { Authorization: `Bearer ${token}`, Accept: 'application/json' } : { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const text = await response.text().catch(() => '');
+      let data: any = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = text;
+      }
+      clearTimeout(t);
+      if (response.ok || pathName === paths[paths.length - 1]) {
+        return {
+          ok: response.ok,
+          status: response.status,
+          message: response.ok ? 'healthy' : response.statusText || 'unhealthy',
+          data,
+        };
+      }
+    } catch (err: any) {
+      clearTimeout(t);
+      if (pathName === paths[paths.length - 1]) {
+        return { ok: false, message: err?.name === 'AbortError' ? 'Timed out' : err?.message || String(err) };
+      }
+    }
+  }
+  return { ok: false, message: 'Health check failed' };
+};
+
+const getCardLoopQueueTelemetryInternal = async () => {
+  const providers: any[] = [];
+
+  let ltxToken: string | undefined;
+  let ltxConfigured = false;
+  try {
+    ltxToken = getHapaLtxNodeToken();
+    ltxConfigured = true;
+  } catch {
+    ltxConfigured = false;
+  }
+  const ltxBaseUrl = getHapaLtxNodeBaseUrl();
+  const ltxHealth = ltxConfigured
+    ? await fetchNodeHealthInternal(ltxBaseUrl, ltxToken)
+    : { ok: false, message: 'Token not configured' };
+  providers.push({
+    id: 'hapa-ltx',
+    label: 'Local Hapa LTX Node',
+    kind: 'local-video',
+    configured: ltxConfigured && isHapaLtxNodeConfigured(),
+    ok: ltxConfigured && ltxHealth.ok,
+    baseUrl: ltxBaseUrl,
+    model: HAPA_LTX_MEDIUM_VIDEO_MODEL,
+    message: ltxHealth.message,
+    detail: ltxHealth.data,
+  });
+
+  const openAIConfigured = !!getOpenAIApiKeyInternal();
+  providers.push({
+    id: 'sora-2',
+    label: 'OpenAI Sora 2',
+    kind: 'paid-video',
+    configured: openAIConfigured,
+    ok: openAIConfigured,
+    model: 'sora-2',
+    message: openAIConfigured ? 'API key configured' : 'OpenAI key missing',
+  });
+  providers.push({
+    id: 'sora-2-pro',
+    label: 'OpenAI Sora 2 Pro',
+    kind: 'paid-video',
+    configured: openAIConfigured,
+    ok: openAIConfigured,
+    model: 'sora-2-pro',
+    message: openAIConfigured ? 'API key configured' : 'OpenAI key missing',
+  });
+  const xaiConfigured = !!getXaiApiKeyInternal();
+  providers.push({
+    id: 'xai-grok-imagine',
+    label: 'xAI Grok Imagine',
+    kind: 'paid-video',
+    configured: xaiConfigured,
+    ok: xaiConfigured,
+    model: XAI_GROK_IMAGINE_VIDEO_MODEL,
+    message: xaiConfigured ? 'API key configured' : 'xAI key missing',
+  });
+  const openRouterConfigured = !!getOpenRouterApiKeyInternal();
+  providers.push({
+    id: 'openrouter-veo-3.1',
+    label: 'OpenRouter Veo 3.1',
+    kind: 'paid-video',
+    configured: openRouterConfigured,
+    ok: openRouterConfigured,
+    model: OPENROUTER_VEO_31_MODEL,
+    message: openRouterConfigured ? 'API key configured' : 'OpenRouter key missing',
+  });
+
+  let mediaToken: string | undefined;
+  let mediaConfigured = false;
+  try {
+    mediaToken = getHapaMediaNodeToken();
+    mediaConfigured = true;
+  } catch {
+    mediaConfigured = false;
+  }
+  const mediaBaseUrl = getHapaMediaNodeBaseUrl();
+  const mediaHealth = mediaConfigured
+    ? await fetchNodeHealthInternal(mediaBaseUrl, mediaToken)
+    : { ok: false, message: 'Token not configured' };
+  providers.push({
+    id: 'hapa-media',
+    label: 'Hapa Media Node',
+    kind: 'local-image',
+    configured: mediaConfigured && isHapaMediaNodeConfigured(),
+    ok: mediaConfigured && mediaHealth.ok,
+    baseUrl: mediaBaseUrl,
+    message: mediaHealth.ok ? 'healthy; image supplier only for this queue' : mediaHealth.message,
+    detail: mediaHealth.data,
+  });
+
+  return {
+    updatedAt: new Date().toISOString(),
+    defaultProvider: 'hapa-ltx',
+    providers,
+  };
+};
+
+const BOOT_VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
+
+const getVibesDirCandidates = () => {
+  return [
     path.join(app.getAppPath(), '.vibes'),
     path.join(process.cwd(), '.vibes'),
     path.join(__dirname, '..', '.vibes'),
     path.join(__dirname, '..', '..', '.vibes'),
+    path.join(app.getPath('userData'), '.vibes'),
   ];
+};
+
+const isBootVideoPath = (value: unknown): value is string => {
+  if (typeof value !== 'string') return false;
+  return BOOT_VIDEO_EXTENSIONS.has(path.extname(value.trim()).toLowerCase());
+};
+
+const normalizeLocalFilePathInternal = (value: unknown): string => {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('file://')) {
+    try {
+      return decodeURIComponent(new URL(raw).pathname);
+    } catch {
+      return raw.replace(/^file:\/\//, '');
+    }
+  }
+  return raw;
+};
+
+const getVibesDir = () => {
+  const candidates = getVibesDirCandidates();
   for (const c of candidates) {
     try {
       if (fs.existsSync(c) && fs.statSync(c).isDirectory()) return c;
@@ -2188,34 +6355,161 @@ const getVibesDir = () => {
   return null;
 };
 
-const getVibesVideoUrls = () => {
-  const dir = getVibesDir();
-  if (!dir) return [];
-  try {
-    const names = fs
-      .readdirSync(dir)
-      .filter((n) => /\.(mp4|webm)$/i.test(n))
-      .slice(0, 500);
+const ensureVibesDir = () => {
+  const existing = getVibesDir();
+  if (existing) return existing;
+  const candidates = getVibesDirCandidates();
+  for (const candidate of candidates) {
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      return candidate;
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  throw new Error('Could not create a boot video .vibes folder');
+};
 
-    const withSize = names
+const getVibesVideoItems = () => {
+  const dir = getVibesDir();
+  if (!dir) return { dir: null, items: [] as any[] };
+  try {
+    const items = fs
+      .readdirSync(dir)
+      .filter((n) => BOOT_VIDEO_EXTENSIONS.has(path.extname(n).toLowerCase()))
+      .slice(0, 500)
       .map((n) => {
         const full = path.join(dir, n);
         try {
           const st = fs.statSync(full);
-          return { full, size: st.size };
+          return {
+            name: n,
+            path: full,
+            fileUrl: pathToFileURL(full).toString(),
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            mtime: st.mtime.toISOString(),
+          };
         } catch {
-          return { full, size: Number.POSITIVE_INFINITY };
+          return null;
         }
       })
-      .filter((x) => Number.isFinite(x.size))
-      .sort((a, b) => a.size - b.size)
-      .slice(0, 20)
-      .map((x) => toFileUrl(x.full));
+      .filter(Boolean)
+      .sort((a: any, b: any) => b.mtimeMs - a.mtimeMs);
 
-    return withSize;
+    return { dir, items };
   } catch {
-    return [];
+    return { dir, items: [] as any[] };
   }
+};
+
+const getVibesVideoUrls = () => {
+  return getVibesVideoItems()
+    .items
+    .sort((a: any, b: any) => a.size - b.size)
+    .slice(0, 20)
+    .map((item: any) => item.fileUrl);
+};
+
+const safeBootVideoFileName = (fileName: string, fallbackStem = 'boot-video') => {
+  const ext = BOOT_VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase())
+    ? path.extname(fileName).toLowerCase()
+    : '.mp4';
+  const stem = path
+    .basename(fileName || fallbackStem, path.extname(fileName || fallbackStem))
+    .replace(/[^a-z0-9._-]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80) || fallbackStem;
+  return `${stem}${ext}`;
+};
+
+const uniqueVibesDestination = (dir: string, fileName: string) => {
+  const safeName = safeBootVideoFileName(fileName);
+  const ext = path.extname(safeName);
+  const stem = path.basename(safeName, ext);
+  let candidate = path.join(dir, safeName);
+  let counter = 1;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(dir, `${stem}-${counter}${ext}`);
+    counter += 1;
+  }
+  return candidate;
+};
+
+const pickBootVideoPathFromRecord = (record: any): string | undefined => {
+  if (!record || typeof record !== 'object') return undefined;
+  const cardData = record.cardData && typeof record.cardData === 'object' ? record.cardData : null;
+  const mediaKind = String(record.mediaKind || record.mediaType || cardData?.mediaKind || cardData?.mediaType || '').toLowerCase();
+  const candidates = [
+    mediaKind === 'video' ? record.mediaLocalPath : undefined,
+    mediaKind === 'video' ? cardData?.mediaLocalPath : undefined,
+    record.mediaLocalPath,
+    cardData?.mediaLocalPath,
+    record.videoPath,
+    record.outputPreviewPath,
+    record.video?.localPath,
+    record.wormhole?.ingest?.originalPath,
+    getLoopVideoPathFromRecordInternal(record),
+    cardData ? getLoopVideoPathFromRecordInternal(cardData) : undefined,
+  ];
+  for (const candidate of candidates) {
+    const normalized = normalizeLocalFilePathInternal(candidate);
+    if (isBootVideoPath(normalized) && fs.existsSync(normalized)) return normalized;
+  }
+  return undefined;
+};
+
+const resolveBootVideoSourceFromPayload = async (payload: any): Promise<{ sourcePath?: string; fileName?: string }> => {
+  const directPath = normalizeLocalFilePathInternal(payload?.sourcePath || payload?.path || payload?.mediaLocalPath);
+  if (isBootVideoPath(directPath) && fs.existsSync(directPath)) {
+    return { sourcePath: directPath, fileName: payload?.fileName || path.basename(directPath) };
+  }
+
+  const card = payload?.card && typeof payload.card === 'object' ? payload.card : null;
+  if (card) {
+    const cardPath = pickBootVideoPathFromRecord(card);
+    if (cardPath) return { sourcePath: cardPath, fileName: payload?.fileName || card.name || path.basename(cardPath) };
+
+    const coreCandidates = Array.from(new Set([card.coreName, card.cardId, card.id].filter(Boolean).map(String)));
+    for (const coreName of coreCandidates) {
+      const records = await readCore(coreName, { reverse: true, limit: 24 }).catch(() => []);
+      for (const raw of records) {
+        try {
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          const resolved = pickBootVideoPathFromRecord(parsed);
+          if (resolved) return { sourcePath: resolved, fileName: payload?.fileName || card.name || path.basename(resolved) };
+        } catch {
+          // Ignore malformed card records.
+        }
+      }
+    }
+  }
+
+  return {};
+};
+
+const addBootVideoToVibes = async (payload: any) => {
+  const dir = ensureVibesDir();
+  const { sourcePath, fileName } = await resolveBootVideoSourceFromPayload(payload);
+  const bytesBase64 = typeof payload?.bytesBase64 === 'string' ? payload.bytesBase64 : '';
+  const requestedName = fileName || payload?.fileName || (sourcePath ? path.basename(sourcePath) : `boot-video-${Date.now()}.mp4`);
+  const destination = uniqueVibesDestination(dir, requestedName);
+
+  if (sourcePath) {
+    const resolvedSource = path.resolve(sourcePath);
+    const resolvedDestination = path.resolve(destination);
+    if (resolvedSource === resolvedDestination) {
+      return { ok: true, item: getVibesVideoItems().items.find((item: any) => item.path === destination), dir };
+    }
+    await fs.promises.copyFile(resolvedSource, resolvedDestination);
+  } else if (bytesBase64) {
+    await fs.promises.writeFile(destination, Buffer.from(bytesBase64, 'base64'));
+  } else {
+    throw new Error('Drop a local video file or a video-backed card with a readable local path.');
+  }
+
+  const items = getVibesVideoItems().items;
+  return { ok: true, item: items.find((item: any) => item.path === destination) || null, dir };
 };
 
 const buildSplashHtml = (videoUrls: string[]) => {
@@ -2449,6 +6743,204 @@ function createWindow() {
 
   // Initialize Pipeline Manager
   initPipeline(win);
+  ipcMain.handle('hapa-boot-videos:list', async () => {
+    const result = getVibesVideoItems();
+    return {
+      ok: true,
+      dir: result.dir || ensureVibesDir(),
+      items: result.items,
+      count: result.items.length,
+      supportedExtensions: Array.from(BOOT_VIDEO_EXTENSIONS),
+    };
+  });
+
+  ipcMain.handle('hapa-boot-videos:open-folder', async () => {
+    const dir = ensureVibesDir();
+    await shell.openPath(dir);
+    const result = getVibesVideoItems();
+    return { ok: true, dir, items: result.items, count: result.items.length };
+  });
+
+  ipcMain.handle('hapa-boot-videos:add', async (_event, payload: any) => {
+    const added = await addBootVideoToVibes(payload || {});
+    const result = getVibesVideoItems();
+    return { ...added, items: result.items, count: result.items.length };
+  });
+
+  ipcMain.handle('hapa-boot-videos:remove', async (_event, payload: { path?: string; name?: string }) => {
+    const dir = ensureVibesDir();
+    const requestedPath = normalizeLocalFilePathInternal(payload?.path);
+    const target = requestedPath || (payload?.name ? path.join(dir, path.basename(payload.name)) : '');
+    if (!target) throw new Error('A boot video path or name is required.');
+    const resolvedDir = path.resolve(dir);
+    const resolvedTarget = path.resolve(target);
+    if (!resolvedTarget.startsWith(`${resolvedDir}${path.sep}`)) {
+      throw new Error('Refusing to remove a file outside the boot video folder.');
+    }
+    if (fs.existsSync(resolvedTarget)) {
+      await fs.promises.unlink(resolvedTarget);
+    }
+    const result = getVibesVideoItems();
+    return { ok: true, dir, items: result.items, count: result.items.length };
+  });
+
+  ipcMain.handle('card-loop-queue:telemetry', async () => {
+    return getCardLoopQueueTelemetryInternal();
+  });
+
+  ipcMain.handle('overwatch:list-flows', async () => {
+    return listOverwatchFlows(getOverwatchRoot());
+  });
+
+  ipcMain.handle('overwatch:get-flow', async (_event, payload: { id?: string }) => {
+    return getOverwatchFlow(getOverwatchRoot(), payload?.id || '');
+  });
+
+  ipcMain.handle('hapa-master:snapshot', async () => {
+    return buildHapaMasterSnapshot();
+  });
+
+  ipcMain.handle('hapa-master:spawn-sub-app', async (_event, payload: { id?: string; test?: boolean }) => {
+    const definition = findHapaMasterNodeDefinition(payload?.id || '');
+    if (!definition) {
+      throw new Error(`Unknown Hapa node: ${payload?.id || '(empty)'}`);
+    }
+    return spawnHapaMasterSubAppWindow(definition, { test: payload?.test === true });
+  });
+
+  ipcMain.handle('hapa-master:open-url', async (_event, payload: { id?: string; url?: string }) => {
+    const definition = payload?.id ? findHapaMasterNodeDefinition(payload.id) : null;
+    const targetUrl = payload?.url || definition?.uiUrl || definition?.baseUrl || (definition?.route ? getRendererRouteUrl(definition.route) : '');
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      throw new Error('A local http(s) URL is required to open externally.');
+    }
+    await shell.openExternal(targetUrl);
+    return { ok: true, url: targetUrl };
+  });
+
+  ipcMain.handle('hapa-master:control-node', async (_event, payload: { id?: string; action?: HapaMasterControlAction }) => {
+    const definition = findHapaMasterNodeDefinition(payload?.id || '');
+    if (!definition) {
+      throw new Error(`Unknown Hapa node: ${payload?.id || '(empty)'}`);
+    }
+    const action = payload?.action || 'start';
+    const result = await controlHapaMasterNode(definition, action);
+    const node = await buildHapaMasterNodeSnapshot(definition);
+    return { ok: true, action, result, node };
+  });
+
+  const requireAtlas = async () => {
+    const store = getAtlasStore() || await initAtlasStore();
+    if (!store || !store.isReady()) {
+      throw new Error('Atlas store is not ready.');
+    }
+    return store;
+  };
+
+  ipcMain.handle('atlas:get-stats', async () => {
+    const atlasStore = await requireAtlas();
+    return atlasStore.getStats();
+  });
+
+  ipcMain.handle('atlas:search', async (_event, payload: any) => {
+    const atlasStore = await requireAtlas();
+    return atlasStore.search(payload || {});
+  });
+
+  ipcMain.handle('atlas:get-orphans', async (_event, payload: { limit?: number }) => {
+    const atlasStore = await requireAtlas();
+    return { ok: true, items: atlasStore.getOrphanAssets(payload?.limit || 100) };
+  });
+
+  ipcMain.handle('atlas:query', async (_event, payload: { sql?: string; limit?: number }) => {
+    const atlasStore = await requireAtlas();
+    return { ok: true, ...atlasStore.runReadOnlySql(payload?.sql || '', payload?.limit || 200) };
+  });
+
+  ipcMain.handle('atlas:append-context-attribute', async (_event, payload: any) => {
+    const atlasStore = await requireAtlas();
+    return { ok: true, attribute: atlasStore.appendContextAttribute(payload || {}) };
+  });
+
+  ipcMain.handle('atlas:get-context-attributes', async (_event, payload: { entityId?: string; contextId?: string; activeOnly?: boolean }) => {
+    const atlasStore = await requireAtlas();
+    if (!payload?.entityId) throw new Error('entityId is required.');
+    return {
+      ok: true,
+      attributes: atlasStore.getContextAttributes({
+        entityId: payload.entityId,
+        contextId: payload.contextId,
+        activeOnly: payload.activeOnly,
+      }),
+    };
+  });
+
+  ipcMain.handle('atlas:upsert-asset-analysis', async (_event, payload: any) => {
+    const atlasStore = await requireAtlas();
+    return { ok: true, analysis: atlasStore.upsertAssetAnalysis(payload || {}) };
+  });
+
+  ipcMain.handle('atlas:get-asset-analysis', async (_event, payload: { entityId?: string; limit?: number }) => {
+    const atlasStore = await requireAtlas();
+    return {
+      ok: true,
+      analyses: atlasStore.getAssetAnalyses({
+        entityId: payload?.entityId,
+        limit: payload?.limit || 50,
+      }),
+    };
+  });
+
+  ipcMain.handle('atlas:get-analysis-queue', async (_event, payload: { status?: string; entityId?: string; limit?: number }) => {
+    const atlasStore = await requireAtlas();
+    return {
+      ok: true,
+      stats: atlasStore.getAnalysisQueueStats(),
+      jobs: atlasStore.getAnalysisJobs(payload || {}),
+    };
+  });
+
+  ipcMain.handle('atlas:analyze-assets', async (_event, payload: {
+    limit?: number;
+    force?: boolean;
+    entityIds?: string[];
+    model?: string;
+    provider?: 'local' | 'gemini';
+    context?: string;
+    maxBytes?: number;
+  }) => {
+    const atlasStore = await requireAtlas();
+    return runAtlasAssetAnalysis(atlasStore, {
+      ...(payload || {}),
+      geminiApiKey: payload?.provider === 'gemini' ? (store.get('geminiKey') as string | undefined) : undefined,
+    });
+  });
+
+  ipcMain.handle('atlas:heal', async (_event, payload: { roots?: string[]; maxFiles?: number; cardLimit?: number }) => {
+    const atlasStore = await requireAtlas();
+    const roots = Array.isArray(payload?.roots) && payload.roots.length > 0
+      ? payload.roots.map(String)
+      : getAtlasDefaultRoots();
+    const [scan, cards] = await Promise.all([
+      atlasStore.scanFiles({ roots, maxFiles: payload?.maxFiles || 5000 }),
+      reconcileAtlasCardLibraryInternal({ limit: payload?.cardLimit }),
+    ]);
+    const analysisQueue = atlasStore.queueAssetAnalysisJobs({
+      limit: Math.min(payload?.maxFiles || 1000, 1000),
+      source: 'atlas-heal',
+    });
+    const contextCompaction = atlasStore.compactCanonicalContextAttributes();
+    return {
+      ok: true,
+      scan,
+      cards,
+      analysisQueue,
+      analysisQueueStats: atlasStore.getAnalysisQueueStats(),
+      contextCompaction,
+      stats: atlasStore.getStats(),
+      orphanAssets: atlasStore.getOrphanAssets(25),
+    };
+  });
 
   // Initialize Thor's Hamma Manager
   thorsHammaManager.setWindow(win);
@@ -2467,6 +6959,8 @@ function createWindow() {
     return {
       geminiKey: store.get('geminiKey', ''),
       openaiKey: store.get('openaiKey', ''),
+      xaiKey: store.get('xaiKey', '') || settingsObj.xaiKey || '',
+      openrouterKey: store.get('openrouterKey', '') || settingsObj.openrouterKey || '',
       aimlapiKey: settingsObj.aimlapiKey || '',
       firebaseConfig: store.get('firebaseConfig', ''),
       revidKey: store.get('revidKey', ''),
@@ -2481,6 +6975,8 @@ function createWindow() {
       settings: {
         geminiKey: string;
         openaiKey: string;
+        xaiKey?: string;
+        openrouterKey?: string;
         aimlapiKey: string;
         firebaseConfig: string;
         revidKey: string;
@@ -2489,15 +6985,19 @@ function createWindow() {
     ) => {
       store.set('geminiKey', settings.geminiKey);
       store.set('openaiKey', settings.openaiKey);
+      store.set('xaiKey', settings.xaiKey || '');
+      store.set('openrouterKey', settings.openrouterKey || '');
       store.set('firebaseConfig', settings.firebaseConfig);
       store.set('revidKey', settings.revidKey);
       store.set(WORMHOLE_SETTINGS_KEY, settings.wormhole || {});
-      
+
       // Save AIMLAPI key under 'settings' object (where AimlApiClient reads it from)
       const existingSettings = store.get('settings') as any || {};
       existingSettings.aimlapiKey = settings.aimlapiKey;
+      existingSettings.xaiKey = settings.xaiKey || '';
+      existingSettings.openrouterKey = settings.openrouterKey || '';
       store.set('settings', existingSettings);
-      
+
       return true;
     },
   );
@@ -3179,7 +7679,7 @@ function createWindow() {
 
       // 3. Add to Card Library Index
       // Get the key (we might need to read core props, but appendToCore usually handles it if we don't need key immediately)
-      // Actually we want the key for the index. 
+      // Actually we want the key for the index.
       // We can just put coreName in index, the p2p logic handles resolving.
 
       const indexEntry = {
@@ -3241,339 +7741,8 @@ function createWindow() {
   // Generate image for a card using LLM to craft prompt, then image model
   ipcMain.handle(
     'generate-image-for-card',
-    async (
-      _event,
-      {
-        cardContext,
-        seriesContext,
-        provider = 'gemini', // Default to Gemini
-      }: {
-        cardContext: {
-          name: string;
-          mediaKind?: string;
-          text?: string;
-          tags?: string[];
-          messageContent?: string;
-          image?: string; // Base64 data for multimodal context
-          mimeType?: string;
-        };
-        seriesContext?: {
-          imageNumber: number;           // Which image in the series (1, 2, 3...)
-          previousPrompt?: string;       // Previous LLM-crafted prompt
-          previousImagePath?: string;    // Path to previous image (for potential future use)
-        };
-        provider?: 'gemini' | 'local-vision';
-      },
-    ) => {
-      const opId = `img-gen-${Date.now()}`;
-      startOperation(opId, 'generateImage');
-      logMemory('ImageGen Start');
-
-      const apiKey = store.get('geminiKey') as string | undefined;
-      if (!apiKey && provider === 'gemini') {
-        endOperation(opId);
-        throw new Error('Gemini API Key not found. Please configure it in Settings.');
-      }
-
-      const adminSettings = getAdminSettings();
-      const imageGenSettings = adminSettings.imageGenSettings || {
-        defaultImageModel: 'gemini-2.0-flash-exp', // Updated to a valid model that supports image gen
-        defaultPromptLLM: 'gemini-2.5-flash', // Fast flash model
-      };
-
-      const imageNumber = seriesContext?.imageNumber || 1;
-      const isSeriesContinuation = imageNumber > 1 && seriesContext?.previousPrompt;
-
-      console.log('[ImageGen] Starting image generation for card:', cardContext.name);
-      console.log('[ImageGen] Provider:', provider);
-      console.log('[ImageGen] Image #', imageNumber, isSeriesContinuation ? '(series continuation)' : '(first image)');
-      console.log('[ImageGen] Using LLM:', imageGenSettings.defaultPromptLLM);
-      if (cardContext.image) console.log('[ImageGen] Including Input Image for Multimodal Context');
-
-      try {
-        // Step 1: Craft image prompt using LLM (always done)
-        const contentParts: string[] = [];
-
-        if (cardContext.name && cardContext.name !== 'Untitled') {
-          contentParts.push(`Title: ${cardContext.name}`);
-        }
-
-        if (cardContext.text) {
-          // Truncate to reasonable length for LLM
-          const truncatedText = cardContext.text.length > 2000
-            ? cardContext.text.substring(0, 2000) + '...'
-            : cardContext.text;
-          contentParts.push(`Content/Request:\n${truncatedText}`);
-        }
-
-        if (cardContext.messageContent) {
-          contentParts.push(`Message: ${cardContext.messageContent}`);
-        }
-
-        if (cardContext.tags && cardContext.tags.length > 0) {
-          contentParts.push(`Key Terms/Tags: ${cardContext.tags.slice(0, 30).join(', ')}`);
-        }
-
-        const contextSummary = contentParts.length > 0
-          ? contentParts.join('\n\n')
-          : `Card Type: ${cardContext.mediaKind || 'document'}\nTitle: ${cardContext.name || 'Untitled'}`;
-
-        // Build prompt based on whether this is a series continuation or first image
-        let promptCraftingRequest: string;
-
-        if (isSeriesContinuation && seriesContext?.previousPrompt) {
-          // Series continuation - build on previous image
-          promptCraftingRequest = `
-You are crafting image #${imageNumber} in a visual series representing this content.
-
-PREVIOUS IMAGE (#${imageNumber - 1}) was created with this prompt:
-"${seriesContext.previousPrompt}"
-
-Now create a NEW, DIFFERENT prompt for image #${imageNumber} that:
-1. Continues the visual narrative/theme established in the series
-2. Explores a DIFFERENT aspect, angle, or perspective of the content
-3. Maintains stylistic consistency with the previous image(s)
-4. Adds new visual elements while honoring the series aesthetic
-5. Output ONLY the new image prompt, no explanations
-
-Document/Card Context (for reference):
-${contextSummary}
-${cardContext.image ? '(REFER TO ATTACHED IMAGE FOR CHARACTER/VISUAL CONTEXT)' : ''}
-
-Create prompt for image #${imageNumber} in the series:`;
-        } else {
-          // First image - original prompt
-          promptCraftingRequest = `
-You are an expert at crafting image generation prompts. Given context about a data card/document, create a detailed, evocative prompt for an AI image generator.
-
-Rules:
-1. Output ONLY the image prompt, no explanations or preamble
-2. Be specific about style, lighting, composition
-3. Include artistic style keywords (digital art, concept art, cinematic, illustration, etc.)
-4. Keep under 150 words
-5. Focus on visual elements that represent the content's essence and themes
-6. Make it visually interesting, artistic, and memorable
-7. If the content is abstract or technical, create a metaphorical or symbolic visual representation
-8. If an image is provided, USE IT as the primary visual reference for the character/object.
-
-Document/Card Context:
-${contextSummary}
-${cardContext.image ? '(REFER TO ATTACHED IMAGE FOR CHARACTER/VISUAL CONTEXT)' : ''}
-
-Create a vivid image prompt that visually represents this content:`;
-        }
-
-        // Call LLM to craft the prompt
-        // Priority: AIMLAPI -> Vertex AI -> Google AI Studio
-        let craftedPrompt = '';
-
-        // PRIORITY 1: AIMLAPI.com for prompt crafting
-        if (isAimlApiConfigured()) {
-          console.log('[ImageGen] Using AIMLAPI.com for prompt crafting');
-          try {
-            const aimlClient = new AimlApiClient();
-            const result = await aimlClient.chatCompletion(
-              [{ role: 'user', content: promptCraftingRequest }],
-              AIMLAPI_MODEL_MAP['fast-llm'],
-              { temperature: 0.7, max_tokens: 500 }
-            );
-            craftedPrompt = result.content.trim();
-          } catch (e: any) {
-            console.error('[ImageGen] AIMLAPI Prompt Crafting failed:', e.message);
-            // Fall through to other providers
-          }
-        }
-
-        // PRIORITY 2: Vertex AI for prompt crafting
-        if (!craftedPrompt && isVertexAIConfigured()) {
-          console.log('[ImageGen] Using Vertex AI for prompt crafting');
-          try {
-            const vertexClient = getVertexAIClient();
-            const result = await vertexClient.generateContent(promptCraftingRequest, 'fast-llm');
-            craftedPrompt = result.text.trim();
-          } catch (e: any) {
-            console.error('[ImageGen] Vertex AI Prompt Crafting failed:', e.message);
-            // Fall through to AI Studio
-          }
-        }
-
-        // PRIORITY 3: Google AI Studio for prompt crafting
-        if (!craftedPrompt && apiKey) {
-          console.log('[ImageGen] Using Google AI Studio for prompt crafting');
-          const genAI = new GoogleGenerativeAI(apiKey);
-          const promptModel = genAI.getGenerativeModel({ model: imageGenSettings.defaultPromptLLM });
-
-          try {
-            // Construct Multimodal Request
-            const promptParts: any[] = [promptCraftingRequest];
-            if (cardContext.image) {
-              promptParts.push({
-                inlineData: {
-                  mimeType: cardContext.mimeType || 'image/png',
-                  data: cardContext.image // Base64 string
-                }
-              });
-            }
-
-            const result = await promptModel.generateContent(promptParts);
-            const response = await result.response;
-            craftedPrompt = response.text().trim();
-          } catch (e: any) {
-            console.error('[ImageGen] AI Studio Prompt Crafting failed:', e.message);
-          }
-        }
-
-        if (!craftedPrompt) {
-          throw new Error('Failed to craft image prompt - all providers failed');
-        }
-
-        console.log('[ImageGen] Crafted prompt:', craftedPrompt.substring(0, 200) + '...');
-
-        // Step 2: Generate image using the crafted prompt
-        let imageBase64: string | null = null;
-        let mimeType = 'image/png';
-
-        if (provider === 'local-vision') {
-          const status = getLocalVisionStatusInternal();
-          if (!status.running || !status.port) {
-            throw new Error('Local Vision server is not running.');
-          }
-          const visionSettings = getLocalVisionSettingsInternal();
-          console.log(`[ImageGen] Routing to Local Vision (Model: ${visionSettings.activeModel})`);
-
-          const response = await fetch(`http://127.0.0.1:${status.port}/generate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              prompt: craftedPrompt,
-              model_id: visionSettings.activeModel,
-              cache_dir: visionSettings.modelsDir,
-              num_inference_steps: 4, // Z-Image-Turbo default
-              guidance_scale: 1.5,
-              width: 1024,
-              height: 1024
-            })
-          });
-
-          if (!response.ok) {
-            const errText = await response.text();
-            throw new Error(`Local generation failed: ${errText}`);
-          }
-
-          const data = await response.json();
-          if (data.images && data.images.length > 0) {
-            imageBase64 = data.images[0]; // Base64 string without prefix
-            mimeType = 'image/png';
-          } else {
-            throw new Error('Local server returned no images.');
-          }
-
-        } else if (isVertexAIConfigured()) {
-          // Vertex AI Image Generation using Imagen 4 (same as Hell Week pipeline)
-          console.log('[ImageGen] Using Vertex AI Imagen for image generation');
-          try {
-            const vertexClient = getVertexAIClient();
-            // Use generateImageImagen with 'pro-image' (Imagen 4) - same as Hell Week pipeline
-            const result = await vertexClient.generateImageImagen(craftedPrompt, 'pro-image', {
-              aspectRatio: '1:1',
-              sampleCount: 1,
-            });
-            imageBase64 = result.base64;
-            mimeType = result.mimeType;
-          } catch (e: any) {
-            console.error('[ImageGen] Vertex AI Imagen Generation failed:', e);
-            throw new Error(`Vertex AI image generation failed: ${e.message}`);
-          }
-        } else {
-          // Fallback: Google AI Studio Gemini Image Generation
-          if (!apiKey) {
-            throw new Error('No AI provider configured for image generation.');
-          }
-
-          const imageUrl = `https://generativelanguage.googleapis.com/v1beta/models/${imageGenSettings.defaultImageModel}:generateContent?key=${apiKey}`;
-
-          console.log(`[ImageGen] Calling Gemini Image API: ${imageUrl.replace(apiKey!, 'HIDDEN_KEY')}`);
-          console.log(`[ImageGen] Payload:`, JSON.stringify({ contents: [{ role: 'user', parts: [{ text: craftedPrompt }] }] }).substring(0, 200) + '...');
-
-          const imageResponse = await fetch(imageUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ role: 'user', parts: [{ text: craftedPrompt }] }],
-            }),
-          });
-
-          console.log(`[ImageGen] Response Status: ${imageResponse.status} ${imageResponse.statusText}`);
-
-          if (!imageResponse.ok) {
-            const errText = await imageResponse.text();
-            console.error(`[ImageGen] API Error Body:`, errText);
-            throw new Error(`Image generation failed (${imageResponse.status}): ${errText}`);
-          }
-
-          const rawText = await imageResponse.text();
-          console.log(`[ImageGen] Raw Response Body (first 500 chars):`, rawText.substring(0, 500));
-
-          let imageData: any;
-          try {
-            imageData = JSON.parse(rawText);
-          } catch (e) {
-            console.error(`[ImageGen] JSON Parse Error:`, e);
-            throw new Error('Failed to parse image API response.');
-          }
-
-          // Extract image from response
-          const parts = imageData.candidates?.[0]?.content?.parts || [];
-
-          for (const part of parts) {
-            if (part.inlineData?.data) {
-              imageBase64 = part.inlineData.data;
-              mimeType = part.inlineData.mimeType || 'image/png';
-              break;
-            }
-          }
-
-          if (!imageBase64) {
-            // Check if response contains text (markdown image) instead
-            const textContent = parts.find((p: any) => p.text)?.text || '';
-            const base64Match = textContent.match(/data:image\/[^;]+;base64,([A-Za-z0-9+/=]+)/);
-            if (base64Match) {
-              imageBase64 = base64Match[1];
-            } else {
-              throw new Error('No image data in response. The model may not support image generation.');
-            }
-          }
-        }
-
-        // Step 3: Save image to file
-        const userDataDir = app.getPath('userData');
-        const imagesDir = path.join(userDataDir, 'wormhole', 'card-images');
-        await fs.promises.mkdir(imagesDir, { recursive: true });
-
-        const fileName = `card-${Date.now()}.${mimeType.split('/')[1] || 'png'}`;
-        const filePath = path.join(imagesDir, fileName);
-
-        await fs.promises.writeFile(filePath, Buffer.from(imageBase64!, 'base64'));
-        console.log('[ImageGen] Saved image to:', filePath);
-
-        // Release base64 after saving to disk
-        imageBase64 = null;
-        hintGC();
-
-        logMemory('ImageGen Complete');
-        endOperation(opId);
-
-        return {
-          success: true,
-          localPath: filePath,
-          mimeType,
-          craftedPrompt,
-        };
-      } catch (error: any) {
-        console.error('[ImageGen] Error:', error);
-        endOperation(opId);
-        throw new Error(`Image generation failed: ${error.message}`);
-      }
+    async (_event, payload: GenerateImageForCardPayload) => {
+      return generateImageForCardInternal(payload);
     },
   );
 
@@ -3589,6 +7758,7 @@ Create a vivid image prompt that visually represents this content:`;
         originalPrompt,
         cardName,
         imageOrder,
+        provider,
       }: {
         parentCardId: string;
         imageId: string;
@@ -3596,16 +7766,45 @@ Create a vivid image prompt that visually represents this content:`;
         originalPrompt: string;
         cardName: string;
         imageOrder: number;
+        provider?: LoopVideoProvider;
       },
     ) => {
       const opId = `loop-vid-${Date.now()}`;
       startOperation(opId, 'createLoopVideo');
       logMemory('LoopVideo Start');
 
+      try {
+        const selectedProvider: LoopVideoProvider =
+          provider === 'sora-2'
+          || provider === 'sora-2-pro'
+          || provider === 'xai-grok-imagine'
+          || provider === 'openrouter-veo-3.1'
+            ? provider
+            : 'hapa-ltx';
+        const params = { parentCardId, imageId, imagePath, originalPrompt, cardName, imageOrder };
+        const result = await createLoopVideoForImageWithProviderInternal(params, selectedProvider);
+        logMemory('LoopVideo Complete');
+        endOperation(opId);
+        hintGC();
+        return result;
+      } catch (error: any) {
+        console.error('[LoopVideo] Error:', error);
+        endOperation(opId);
+        const [errWin] = BrowserWindow.getAllWindows();
+        if (errWin) {
+          errWin.webContents.send('loop-video-progress', {
+            imageId,
+            status: 'error',
+            message: error.message,
+          });
+        }
+        throw new Error(`Loop video creation failed: ${error.message}`);
+      }
+
       // Check for any AI provider
       const geminiApiKey = store.get('geminiKey') as string | undefined;
       const aimlConfigured = isAimlApiConfigured();
-      
+
       if (!aimlConfigured && !geminiApiKey && !isVertexAIConfigured()) {
         endOperation(opId);
         throw new Error('No AI provider configured. Please set up AIMLAPI.com, Vertex AI, or Google AI Studio in Settings.');
@@ -3619,10 +7818,10 @@ Create a vivid image prompt that visually represents this content:`;
         // Step 1: Read the source image and convert to base64
         // Use let so we can null after API call to free memory during polling
         let imageBuffer: Buffer | null = await fs.promises.readFile(imagePath);
-        const imageSizeMB = imageBuffer.length / (1024 * 1024);
+        const imageSizeMB = imageBuffer!.length / (1024 * 1024);
         console.log('[LoopVideo] Image size:', imageSizeMB.toFixed(2), 'MB');
 
-        let imageBase64: string | null = imageBuffer.toString('base64');
+        let imageBase64: string | null = imageBuffer!.toString('base64');
         imageBuffer = null; // Release buffer immediately
         const imageMimeType = imagePath.endsWith('.png') ? 'image/png' : 'image/jpeg';
 
@@ -3708,7 +7907,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
           throw new Error('Failed to craft loop video prompt - all providers failed');
         }
 
-        console.log('[LoopVideo] Crafted loop prompt:', loopPrompt.substring(0, 150));
+        console.log('[LoopVideo] Crafted loop prompt:', loopPrompt!.substring(0, 150));
 
         // Broadcast progress to renderer (safely handles disposed windows)
         const broadcastLoopProgress = (data: any) => {
@@ -3762,10 +7961,10 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
               throw new Error('Image data was released - cannot use Vertex fallback');
             }
 
-            const result = await vertexClient.generateVideo(loopPrompt, {
-              startFrameBase64: imageBase64,
+            const result = await vertexClient.generateVideo(loopPrompt!, {
+              startFrameBase64: imageBase64!,
               startFrameMimeType: imageMimeType,
-              endFrameBase64: imageBase64, // Same image for seamless loop
+              endFrameBase64: imageBase64!, // Same image for seamless loop
               endFrameMimeType: imageMimeType,
               aspectRatio: '16:9',
               loopMode: true,
@@ -3797,7 +7996,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
 
             // MEMORY FIX: Only release after success
             imageBase64 = null;
-            if (global.gc) global.gc();
+            global.gc?.();
 
           } catch (vertexErr: any) {
             console.error('[LoopVideo] Vertex AI failed:', vertexErr.message);
@@ -3907,7 +8106,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
               // Stream the video directly to disk
               console.log('[LoopVideo] Streaming video to disk:', videoPath);
               const downloadResponse = await fetch(videoUri, {
-                headers: { 'x-goog-api-key': geminiApiKey },
+                headers: { 'x-goog-api-key': geminiApiKey! },
                 redirect: 'follow',
               });
 
@@ -3938,14 +8137,15 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         hintGC(); // Hint garbage collection after streaming
 
         // Step 5: Create child video card with full lineage
-        const videoCardRecord = {
+        const videoCreatedAt = new Date().toISOString();
+        const videoCardRecord = withCardRate({
           cardId: videoCardId,
           name: `${cardName} - Loop #${imageOrder + 1}`,
           title: `${cardName} - Loop #${imageOrder + 1}`,
           mediaKind: 'video',
           subType: 'loop-video',
           mediaLocalPath: videoPath,
-          createdAt: new Date().toISOString(),
+          createdAt: videoCreatedAt,
           parentCardId: parentCardId, // The IMAGE card that generated this
           parentType: 'image',
           sourceImage: {
@@ -3961,7 +8161,21 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             loopPrompt,
             durationSeconds: 5,
           },
-        };
+        }, {
+          cardId: videoCardId,
+          task: 'card-loop-video',
+          provider: videoModel.includes('veo') ? 'Google Gemini API / Vertex' : undefined,
+          model: videoModel,
+          prompt: loopPrompt,
+          generatedAt: videoCreatedAt,
+          parameters: {
+            durationSeconds: 5,
+            resolution: '720p',
+            loopMode: true,
+            sourceImage: true,
+            generateAudio: false,
+          },
+        });
 
         // Save video card to Hypercore
         await createCore(videoCardId);
@@ -3979,6 +8193,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
           coreName: videoCardId,
           thumbnail: imagePath, // Use source image as thumbnail
           mediaLocalPath: videoPath,
+          cardRecord: videoCardRecord,
         };
         await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify(libraryEntry));
         console.log('[LoopVideo] Added video card to library index:', videoCardId);
@@ -4279,7 +8494,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
     ) => {
       try {
         const { aimlApiClient } = await import('./aimlapi');
-        
+
         // Construct messages array
         const messages: Array<{ role: string; content: any }> = history.map((h) => ({
           role: h.role,
@@ -5080,7 +9295,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
       }
 
       const adminSettings = getAdminSettings();
-      const resolvedModel = modelName || 'gpt-4.1-mini';
+      const resolvedModel = modelName || 'gpt-5.5';
 
       const mappedHistory = history.map((item) => ({
         role: item.role === 'model' ? 'assistant' : 'user',
@@ -5621,6 +9836,9 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         parentCardId: ingestSet.setId,
         setId: ingestSet.setId,
         memberOfSets,
+        mediaKind: mediaType,
+        thumbnail: mediaType === 'image' ? cardRecord.image?.localPath || cardRecord.image?.imageUrl : undefined,
+        mediaLocalPath: mediaType === 'audio' || mediaType === 'video' || mediaType === 'image' ? filePath : undefined,
       } as any;
 
       await appendToCore(CARD_LIBRARY_CORE_NAME, JSON.stringify(libraryEntry));
@@ -5755,7 +9973,8 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
 
       const now = new Date().toISOString();
 
-      const transcriptRecord = {
+      const transcriptionPrompt = 'Transcribe this card audio to text for Hapa Wormhole derived content.';
+      const transcriptRecord = withCardRate({
         type: 'wormhole-transcript',
         cardId,
         createdAt: now,
@@ -5763,7 +9982,18 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         model: model || 'whisper-1',
         mimeType,
         text: transcriptText,
-      } as any;
+      } as any, {
+        cardId,
+        task: 'wormhole-transcription',
+        provider: 'openai',
+        model: model || 'whisper-1',
+        prompt: transcriptionPrompt,
+        generatedAt: now,
+        parameters: {
+          mimeType,
+          audioSizeMB: Number(audioSizeMB.toFixed(3)),
+        },
+      });
 
       await appendToCore(cardId, JSON.stringify(transcriptRecord));
 
@@ -5783,7 +10013,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         },
       } as any;
 
-      const nextCardRecord = {
+      const nextCardRecord = withCardRate({
         ...cardRecord,
         updatedAt: now,
         transcriptAvailable: true,
@@ -5791,7 +10021,18 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
           ...(cardRecord.wormhole || {}),
           processing: nextProcessing,
         },
-      } as any;
+      } as any, {
+        cardId,
+        task: 'wormhole-transcription',
+        provider: 'openai',
+        model: model || 'whisper-1',
+        prompt: transcriptionPrompt,
+        generatedAt: now,
+        parameters: {
+          mimeType,
+          audioSizeMB: Number(audioSizeMB.toFixed(3)),
+        },
+      });
 
       await appendToCore(cardId, JSON.stringify(nextCardRecord));
 
@@ -5890,6 +10131,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
       const baseId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       let newSummaries: any[] = [];
       let usedModel = modelName;
+      let promptUsed = '';
 
       // Route based on media type
       if (mediaType === 'image') {
@@ -5904,6 +10146,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         console.log('[Summarization] Running image analysis on:', imagePath);
         const analysis = await analyzeImageWithGemini(imagePath, comprehensiveContext, modelName);
         usedModel = analysis.model;
+        promptUsed = analysis.prompt;
 
         newSummaries = [
           {
@@ -5919,6 +10162,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: analysis.medium,
             provider: 'gemini',
             model: analysis.model,
+            promptUsed: analysis.prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -5928,6 +10172,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: analysis.short,
             provider: 'gemini',
             model: analysis.model,
+            promptUsed: analysis.prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -5937,6 +10182,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: analysis.medium,
             provider: 'gemini',
             model: analysis.model,
+            promptUsed: analysis.prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -5953,6 +10199,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         console.log('[Summarization] Running video analysis on:', videoPath);
         const analysis = await analyzeVideoWithGemini(videoPath, comprehensiveContext, modelName);
         usedModel = analysis.model;
+        promptUsed = analysis.prompt;
 
         newSummaries = [
           {
@@ -5968,6 +10215,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: analysis.medium,
             provider: 'gemini',
             model: analysis.model,
+            promptUsed: analysis.prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -5977,6 +10225,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: analysis.short,
             provider: 'gemini',
             model: analysis.model,
+            promptUsed: analysis.prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -5986,6 +10235,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: analysis.medium,
             provider: 'gemini',
             model: analysis.model,
+            promptUsed: analysis.prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -6026,8 +10276,9 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
           throw new Error('No text source available for Wormhole summarization. For text/audio cards, run transcription or ingest text first. For image/video cards, ensure the file path is valid.');
         }
 
-        const { short, medium, outline, model } = await summarizeTextWithGemini(cleanedText, modelName);
+        const { short, medium, outline, model, prompt } = await summarizeTextWithGemini(cleanedText, modelName);
         usedModel = model;
+        promptUsed = prompt;
 
         if (!medium) {
           throw new Error('Summarization produced empty text.');
@@ -6041,6 +10292,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: short || medium,
             provider: 'gemini',
             model,
+            promptUsed: prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -6050,6 +10302,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: medium,
             provider: 'gemini',
             model,
+            promptUsed: prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -6059,6 +10312,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
             text: outlineText,
             provider: 'gemini',
             model,
+            promptUsed: prompt,
             createdAt: now,
             version: 'v1',
           },
@@ -6085,15 +10339,26 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         },
       } as any;
 
-      const nextCardRecord = {
+      const nextCardRecord = withCardRate({
         ...cardRecord,
         updatedAt: now,
         summaries: updatedSummaries,
         wormhole: {
-          ...(cardRecord.wormhole || {}),
+            ...(cardRecord.wormhole || {}),
           processing: nextProcessing,
         },
-      } as any;
+      } as any, {
+        cardId,
+        task: 'wormhole-summarization',
+        provider: 'gemini',
+        model: usedModel,
+        prompt: promptUsed,
+        generatedAt: now,
+        parameters: {
+          mediaType,
+          summaryCount: newSummaries.length,
+        },
+      });
 
       await appendToCore(cardId, JSON.stringify(nextCardRecord));
 
@@ -6245,7 +10510,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         throw new Error('Wormhole key-term extraction is currently implemented only for Gemini provider.');
       }
 
-      const { terms, model } = await extractKeyTermsWithGemini(cleanedText, modelName);
+      const { terms, model, prompt } = await extractKeyTermsWithGemini(cleanedText, modelName);
       if (!terms || terms.length === 0) {
         throw new Error('Key-term extraction produced no terms.');
       }
@@ -6272,7 +10537,7 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         },
       } as any;
 
-      const nextCardRecord = {
+      const nextCardRecord = withCardRate({
         ...cardRecord,
         updatedAt: now,
         keyTerms: mergedKeyTerms,
@@ -6280,7 +10545,18 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
           ...(cardRecord.wormhole || {}),
           processing: nextProcessing,
         },
-      } as any;
+      } as any, {
+        cardId,
+        task: 'wormhole-keyterms',
+        provider: 'gemini',
+        model,
+        prompt,
+        generatedAt: now,
+        parameters: {
+          mediaType,
+          termCount: terms.length,
+        },
+      });
 
       await appendToCore(cardId, JSON.stringify(nextCardRecord));
 
@@ -6406,7 +10682,13 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
         },
       } as any;
 
-      const nextCardRecord = {
+      const wikiUpdatePrompt = `Create local Hapa wiki entries from extracted key terms: ${keyTerms
+        .map((termObj: any) => termObj?.term)
+        .filter((term: any) => typeof term === 'string' && term.trim())
+        .slice(0, 30)
+        .join(', ')}`;
+
+      const nextCardRecord = withCardRate({
         ...cardRecord,
         updatedAt: now,
         wormhole: {
@@ -6414,7 +10696,17 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
           processing: nextProcessing,
           wikiEntries,
         },
-      } as any;
+      } as any, {
+        cardId,
+        task: 'wormhole-wiki-update',
+        provider,
+        model: modelName,
+        prompt: wikiUpdatePrompt,
+        generatedAt: now,
+        parameters: {
+          wikiEntryCount: wikiEntries.length,
+        },
+      });
 
       await appendToCore(cardId, JSON.stringify(nextCardRecord));
 
@@ -6938,6 +11230,9 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
     mediaKind?: string;
     thumbnail?: string;
     mediaLocalPath?: string;
+    representativeThumbnail?: string;
+    representativeMediaLocalPath?: string;
+    representativeMediaKind?: string;
     parentCardId?: string;
     createdAt?: string;
     deleted?: boolean;
@@ -6948,63 +11243,90 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
     if (!parsed || parsed.type !== 'card-index') return null;
     const id = parsed.cardId || parsed.id || parsed.coreName;
     if (!id) return null;
+    const meta: any = buildCardIndexProjectionMetadata(parsed, String(id));
     return {
       cardId: String(id),
-      coreName: parsed.coreName ? String(parsed.coreName) : String(id),
-      name: parsed.name,
-      mediaKind: parsed.mediaKind,
-      thumbnail: parsed.thumbnail,
-      mediaLocalPath: parsed.mediaLocalPath,
-      parentCardId: parsed.parentCardId,
-      createdAt: parsed.createdAt,
+      coreName: parsed.coreName ? String(parsed.coreName) : meta?.coreName ? String(meta.coreName) : String(id),
+      name: parsed.name || meta?.name,
+      mediaKind: parsed.mediaKind || meta?.mediaKind,
+      thumbnail: parsed.thumbnail || meta?.thumbnail,
+      mediaLocalPath: parsed.mediaLocalPath || meta?.mediaLocalPath,
+      representativeThumbnail: meta?.representativeThumbnail,
+      representativeMediaLocalPath: meta?.representativeMediaLocalPath,
+      representativeMediaKind: meta?.representativeMediaKind,
+      parentCardId: parsed.parentCardId || meta?.parentCardId,
+      createdAt: parsed.createdAt || meta?.createdAt,
       deleted: parsed.deleted === true || parsed.isDeleted === true || parsed.status === 'deleted',
       deletedAt: parsed.deletedAt,
     };
   };
 
-  ipcMain.handle(
-    'nexus:index-page',
-    async (
-      _event,
-      payload: {
-        coreName?: string;
-        cursor?: number;
-        limit?: number;
-        direction?: 'reverse' | 'forward';
-      },
-    ) => {
+	  ipcMain.handle(
+	    'nexus:index-page',
+	    async (
+	      _event,
+	      payload: {
+	        coreName?: string;
+	        cursor?: number;
+	        limit?: number;
+	        direction?: 'reverse' | 'forward';
+	        search?: string;
+	        sortBy?: string;
+	        filterTypes?: string[];
+	      },
+	    ) => {
       const coreName = payload?.coreName || CARD_LIBRARY_CORE_NAME;
       const direction = payload?.direction || 'reverse';
       const limit = typeof payload?.limit === 'number' && payload.limit > 0 ? payload.limit : getNexusSettingsInternal().globalPageSize;
 
-      // Prefer local persistence for card-library paging (fast, persistent)
-      try {
-        if (coreName === CARD_LIBRARY_CORE_NAME) {
-          const adapter: any = getPersistence();
-          if (adapter && adapter.isReady && adapter.isReady() && typeof adapter.listIndexPage === 'function') {
-            const checkpointKey = 'card_library_index_last_seq';
-            const checkpointStr = getPersistenceMetaValue(checkpointKey);
-            const checkpoint = checkpointStr ? Number.parseInt(checkpointStr, 10) : 0;
-            const hyperLen = await getCoreLength(coreName);
-            const end = typeof hyperLen === 'number' ? hyperLen : 0;
+		// Prefer local persistence for card-library paging (fast, persistent)
+		try {
+			if (coreName === CARD_LIBRARY_CORE_NAME) {
+				const adapter: any = getPersistence();
+				if (adapter && adapter.isReady && adapter.isReady() && typeof adapter.listIndexPage === 'function') {
+					const checkpointKey = 'card_library_index_last_seq';
+					const checkpointStr = getPersistenceMetaValue(checkpointKey);
+					const checkpoint = checkpointStr ? Number.parseInt(checkpointStr, 10) : 0;
+					let end = 0;
+					let indexIncomplete = false;
+					try {
+						const hyperLen = await getCoreLength(coreName);
+						end = typeof hyperLen === 'number' ? hyperLen : 0;
+						indexIncomplete = end > 0 && (!Number.isFinite(checkpoint) || checkpoint < end);
+					} catch (err) {
+						indexIncomplete = true;
+						console.warn('[nexus:index-page] Could not check card-library checkpoint:', (err as any)?.message || err);
+					}
 
-            if (!(end > 0 && Number.isFinite(checkpoint) && checkpoint >= end)) {
-              throw new Error('persistence_index_incomplete');
-            }
-
-            const offset = typeof payload?.cursor === 'number' && payload.cursor >= 0 ? payload.cursor : 0;
-            const page = adapter.listIndexPage({ offset, limit });
-            const items = Array.isArray(page?.items) ? page.items : [];
-            const total = typeof page?.total === 'number' ? page.total : items.length;
-            const nextCursor = offset + items.length;
-            return {
-              items,
-              nextCursor,
-              hasMore: items.length >= limit ? true : nextCursor < total,
-              totalLength: total,
-            };
-          }
-        }
+					const offset = typeof payload?.cursor === 'number' && payload.cursor >= 0 ? payload.cursor : 0;
+					const page = adapter.listIndexPage({
+						offset,
+						limit,
+						search: typeof payload?.search === 'string' ? payload.search : undefined,
+						sortBy: typeof payload?.sortBy === 'string' ? payload.sortBy : undefined,
+						filterTypes: Array.isArray(payload?.filterTypes) ? payload.filterTypes : undefined,
+					});
+					const items = Array.isArray(page?.items) ? page.items : [];
+					const total = typeof page?.total === 'number' ? page.total : items.length;
+					const nextCursor = offset + items.length;
+					if (indexIncomplete) {
+						console.warn('[nexus:index-page] Using SQLite while card-library projection catches up', {
+							checkpoint: Number.isFinite(checkpoint) ? checkpoint : 0,
+							hypercoreLength: end,
+							total,
+						});
+					}
+					return {
+						items,
+						nextCursor,
+						hasMore: items.length >= limit ? true : nextCursor < total,
+						totalLength: total,
+						indexIncomplete,
+						checkpoint: Number.isFinite(checkpoint) ? checkpoint : 0,
+						hypercoreLength: end,
+					};
+				}
+			}
       } catch (err) {
         console.warn('[nexus:index-page] Falling back to Hypercore paging:', (err as any)?.message || err);
       }
@@ -7335,6 +11657,28 @@ Output ONLY the video motion prompt, under 80 words. Focus purely on describing 
       };
     },
   );
+
+  ipcMain.handle('card-rates:ledger', async (_event, payload?: { limit?: number; cardIds?: string[]; includeRecords?: boolean }) => {
+    return getCardRateLedgerInternal(payload || {});
+  });
+
+  ipcMain.handle('card-rates:summary', async (_event, payload?: { limit?: number; cardIds?: string[] }) => {
+    const ledger = await getCardRateLedgerInternal({
+      ...(payload || {}),
+      includeRecords: false,
+    });
+    return {
+      ok: true,
+      generatedAt: ledger.generatedAt,
+      scannedCards: ledger.scannedCards,
+      rateCount: ledger.rateCount,
+      summary: ledger.summary,
+    };
+  });
+
+  ipcMain.handle('card-rates:attach-missing', async (_event, payload?: { limit?: number; dryRun?: boolean }) => {
+    return attachMissingCardRatesInternal(payload || {});
+  });
 
   // P2P IPC handlers
   ipcMain.handle('p2p-create-core', async (_event, name: string) => {
@@ -7985,6 +12329,29 @@ app.on('ready', async () => {
       console.error('[P2P] Init error:', err);
     }
 
+    setupCardImageQueueBridgeInternal().catch((err) => {
+      console.error('[CardImageQueue] Bridge init error:', err);
+    });
+    setupCardLoopQueueBridgeInternal().catch((err) => {
+      console.error('[CardLoopQueue] Bridge init error:', err);
+    });
+
+    initAtlasStore()
+      .then(async () => {
+        const result = await reconcileAtlasCardLibraryInternal().catch((err) => ({
+          ok: false,
+          error: err?.message || String(err),
+        }));
+        if ((result as any)?.ok) {
+          console.log('[Atlas] Reconciled card-library index', result);
+        } else {
+          console.warn('[Atlas] Card-library reconcile skipped/failed', result);
+        }
+      })
+      .catch((err) => {
+        console.error('[Atlas] Init error:', err);
+      });
+
     // Initialize persistence and then reconcile card-library index entries into SQLite.
     // Ordering matters: P2P must be initialized before we can open/read Hypercores.
     initPersistence()
@@ -8053,26 +12420,7 @@ app.on('ready', async () => {
                 } else {
                   batch.push({
                     type: 'CARD_CREATED',
-                    payload: {
-                      id,
-                      type: typeof parsed.cardType === 'string' ? parsed.cardType : 'standard',
-                      mediaKind: typeof parsed.mediaKind === 'string' ? parsed.mediaKind : undefined,
-                      name: typeof parsed.name === 'string' ? parsed.name : undefined,
-                      tier: typeof parsed.tier === 'number' ? parsed.tier : undefined,
-                      hellweekRunId: typeof parsed.runId === 'string' ? parsed.runId : undefined,
-                      parentId: typeof parsed.parentCardId === 'string' ? parsed.parentCardId : undefined,
-                      createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : now,
-                      metadata: {
-                        coreName: typeof parsed.coreName === 'string' ? parsed.coreName : id,
-                        thumbnail: typeof parsed.thumbnail === 'string' ? parsed.thumbnail : undefined,
-                        mediaLocalPath: typeof parsed.mediaLocalPath === 'string' ? parsed.mediaLocalPath : undefined,
-                        parentCardId: typeof parsed.parentCardId === 'string' ? parsed.parentCardId : undefined,
-                        mediaKind: typeof parsed.mediaKind === 'string' ? parsed.mediaKind : undefined,
-                        name: typeof parsed.name === 'string' ? parsed.name : undefined,
-                        createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : undefined,
-                        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : undefined,
-                      },
-                    },
+                    payload: buildProjectionEventPayloadFromIndexEntry(parsed, id, now),
                     timestamp: now,
                   });
                 }

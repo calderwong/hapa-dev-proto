@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 // import tailwindcss from '@tailwindcss/vite'
 
+const devPort = Number.parseInt(process.env.HAPA_DEV_PORT ?? '5173', 10)
+
 // https://vite.dev/config/
 export default defineConfig(({ command }) => ({
   plugins: [
@@ -35,7 +37,7 @@ export default defineConfig(({ command }) => ({
     },
   },
   server: {
-    port: 5173,
+    port: Number.isFinite(devPort) ? devPort : 5173,
     strictPort: true,
     fs: {
       // Allow serving ALL of node_modules for Stencil lazy loading

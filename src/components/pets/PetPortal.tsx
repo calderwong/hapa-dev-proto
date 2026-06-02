@@ -7,16 +7,18 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
+import { MODE_CONFIG } from '../../gravity/uiModes';
+import { useUiModeStore } from '../../gravity/useUiModeStore';
 import type { PetCard, PetInstance, PetConfig, EnvironmentTheme, PetZone } from './types';
 import { PetState } from './types';
 import { HeaderPetController } from './HeaderPetController';
-import { 
-  loadPetsByZone, 
-  updatePetLocation, 
+import {
+  loadPetsByZone,
+  updatePetLocation,
   petCardToConfig,
   parsePetDragData,
   hasPetDragData,
-  ENVIRONMENT_THEMES 
+  ENVIRONMENT_THEMES
 } from '../../utils/petCardUtils';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -105,8 +107,8 @@ const PetActionMenu: React.FC<{
 };
 
 // Mini pet renderer for header
-const MiniPet: React.FC<{ 
-  pet: PetInstance; 
+const MiniPet: React.FC<{
+  pet: PetInstance;
   isActive?: boolean;
   onSelect?: (petId: string) => void;
   onOpenMenu?: (petId: string) => void;
@@ -118,13 +120,13 @@ const MiniPet: React.FC<{
   // 1. Check Agent State Animations first (Camp Refactor)
   if (pet.config.agentStateAnimations && pet.config.agentStateAnimations[pet.state]) {
       src = pet.config.agentStateAnimations[pet.state];
-  } 
+  }
   // 2. Standard Locomotion / Custom Assets
   else {
       let action = 'idle';
       if (pet.state === PetState.WalkRight || pet.state === PetState.WalkLeft) action = 'walk';
       if (pet.state === PetState.RunRight || pet.state === PetState.RunLeft) action = 'run';
-    
+
       if (pet.config.type === 'custom' && pet.config.assets) {
         src = pet.config.assets[action] || pet.config.assets.idle;
       } else {
@@ -180,11 +182,11 @@ const MeadowScene: React.FC = () => (
   <div className="absolute inset-0 pointer-events-none overflow-hidden">
     {/* Horizon/Sky gradient overlay to soften */}
     <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-[#87CEEB]/20" />
-    
+
     {/* 3D Ground Plane */}
-    <div 
+    <div
       className="absolute bottom-0 left-0 right-0 h-[40%]"
-      style={{ 
+      style={{
         background: 'linear-gradient(to bottom, #5a9c6f 0%, #3a7c4f 100%)',
         transform: 'perspective(100px) rotateX(10deg) scaleY(1.5) translateY(2px)',
         transformOrigin: 'bottom'
@@ -221,18 +223,18 @@ const MeadowScene: React.FC = () => (
            <path d="M5 7l14 -3" stroke="#4E342E" strokeWidth="2" strokeLinecap="round" />
            <path d="M5 2l14 5" stroke="#3E2723" strokeWidth="2" strokeLinecap="round" />
         </svg>
-        
+
         {/* Flames - Layered Animation */}
         <div className="relative w-6 h-8 -mt-2">
             {/* Outer Glow */}
             <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-6 h-6 bg-orange-600/40 rounded-full blur-sm animate-pulse" />
-            
+
             {/* Main Flame */}
             <div className="absolute bottom-1 left-1/2 -translate-x-1/2 w-3 h-5 bg-gradient-to-t from-red-500 via-orange-500 to-yellow-400 rounded-full blur-[0.5px] animate-bounce" style={{ animationDuration: '0.6s' }} />
-            
+
             {/* Inner Flame (Flicker) */}
             <div className="absolute bottom-1 left-1/2 -translate-x-1/2 w-2 h-3 bg-yellow-300 rounded-full animate-pulse" style={{ animationDuration: '0.2s' }} />
-            
+
             {/* Sparks */}
             <div className="absolute bottom-4 left-1/2 w-0.5 h-0.5 bg-yellow-200 rounded-full animate-ping" style={{ animationDuration: '1.5s', animationDelay: '0.1s' }} />
             <div className="absolute bottom-3 left-[60%] w-0.5 h-0.5 bg-orange-300 rounded-full animate-ping" style={{ animationDuration: '1.2s', animationDelay: '0.5s' }} />
@@ -267,6 +269,9 @@ interface PetPortalProps {
 
 const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => {
   const navigate = useNavigate();
+  const uiMode = useUiModeStore((s) => s.mode);
+  const uiModeState = MODE_CONFIG[uiMode];
+  const navigationLocked = uiMode === 'forge' && uiModeState.panelLocking === 'full';
   const containerRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<HeaderPetController | null>(null);
   const [pets, setPets] = useState<PetInstance[]>([]);
@@ -312,9 +317,9 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
       headerPets.forEach((petCard) => {
         cardMap.set(petCard.id, petCard);
         const config = petCardToConfig(petCard);
-        controllerRef.current?.addPet(config, { 
-          cardId: petCard.id, 
-          coreName: petCard.coreName 
+        controllerRef.current?.addPet(config, {
+          cardId: petCard.id,
+          coreName: petCard.coreName
         });
       });
       setPetCards(cardMap);
@@ -352,7 +357,7 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
         );
       }
     };
-    
+
     window.addEventListener('resize', handleResize);
 
     return () => {
@@ -455,7 +460,7 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
     if (!parsed) return;
 
     const { petCard, sourceZone } = parsed;
-    
+
     // Don't re-add if already in header
     if (sourceZone === 'header') return;
 
@@ -467,12 +472,12 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
         cardId: updatedCard.id,
         coreName: updatedCard.coreName,
       });
-      
+
       setPetCards(prev => new Map(prev).set(updatedCard.id, updatedCard));
       setPets([...controllerRef.current.getPets()]);
 
       setTimeout(() => setActivePet(updatedCard.id), 0);
-      
+
       onPetDropped?.(updatedCard);
     }
   }, [onPetDropped, setActivePet]);
@@ -517,8 +522,8 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
       className={`
         relative h-9 w-48 mx-2 rounded-md overflow-hidden
         border transition-all duration-200 cursor-pointer
-        ${isDragOver 
-          ? 'border-astro-primary shadow-[0_0_12px_rgba(77,184,255,0.5)] scale-105' 
+        ${isDragOver
+          ? 'border-astro-primary shadow-[0_0_12px_rgba(77,184,255,0.5)] scale-105'
           : 'border-gray-700/50 hover:border-gray-600'
         }
       `}
@@ -540,7 +545,7 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
       {theme.id === 'meadow' ? (
         <MeadowScene />
       ) : (
-        <div 
+        <div
           className="absolute bottom-0 left-0 right-0 h-1"
           style={{ backgroundColor: theme.groundColor }}
         />
@@ -568,9 +573,9 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
 
       {/* Pets */}
       {pets.map(pet => (
-        <MiniPet 
-          key={pet.id} 
-          pet={pet} 
+        <MiniPet
+          key={pet.id}
+          pet={pet}
           isActive={activePetId === pet.id}
           onSelect={(id) => setActivePet(id)}
           onOpenMenu={(id) => setMenuPetId(id)}
@@ -585,6 +590,10 @@ const PetPortal: React.FC<PetPortalProps> = ({ onPetDropped, onPetRemoved }) => 
           containerRect={containerRect}
           onClose={() => setMenuPetId(null)}
           onChat={() => {
+            if (navigationLocked) {
+              setMenuPetId(null);
+              return;
+            }
             setActivePet(menuPet.id);
             navigate('/');
           }}

@@ -6,11 +6,14 @@ import CardWorkspace from '../components/CardWorkspace';
 import { HoverVideoThumbnail, getCardVideoPath, getCardImagePath } from '../components/HoverVideoThumbnail';
 import { animateCardPulse } from '../hooks/useAnime';
 import VirtualCardGrid from '../components/cards/VirtualCardGrid';
+import { useUiModeStore } from '../gravity/useUiModeStore';
+import { MODE_CONFIG } from '../gravity/uiModes';
 
 // Feature flag for progressive loading (set to true to use new system)
 const USE_PROGRESSIVE_LOADING = true;
 // Default for pagination (can be overridden by settings)
 const DEFAULT_USE_PAGINATION = true;
+type LoopVideoProvider = 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
 
 type Page = {
     cursor: number;
@@ -42,6 +45,14 @@ import { useMediaDownload } from '../hooks/useMediaDownload';
 import type { CardIndexEntry } from '../types/cardIndexEntry';
 
 const CARD_LIBRARY_CORE_NAME = 'card-library';
+const INITIAL_FILTERS_HASH = JSON.stringify({
+    search: '',
+    sortBy: 'newest',
+    filterTiers: [],
+    filterTypes: [],
+    activeSetId: null,
+    representationMode: 'all',
+});
 
 interface ModelInfo {
     name: string;
@@ -51,8 +62,20 @@ interface ModelInfo {
 
 const toFileUrl = (p: string): string => {
     if (!p) return '';
-    const normalized = p.replace(/\\/g, '/');
+    const normalized = String(p).trim().replace(/\\/g, '/');
+    if (normalized.startsWith('data:') || /^https?:\/\//i.test(normalized)) return normalized;
+    if (/^file:\/\//i.test(normalized)) {
+        return normalized.replace(/^file:\/{4,}/i, 'file:///');
+    }
+    if (normalized.startsWith('/')) return `file://${normalized}`;
     return `file:///${normalized}`;
+};
+
+const toRenderableSrc = (p?: string | null): string | null => {
+    if (!p) return null;
+    const value = String(p).trim();
+    if (value.startsWith('data:') || /^https?:\/\//i.test(value)) return value;
+    return toFileUrl(value);
 };
 
 const VIDEO_THUMB_PLACEHOLDER = `data:image/svg+xml;utf8,${encodeURIComponent(
@@ -165,6 +188,12 @@ const CardLibrary: React.FC = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const [cards, setCards] = useState<CardIndexEntry[]>([]);
     const cardsRef = useRef<CardIndexEntry[]>([]);
+
+    // Gravity UI Mode integration
+    const uiMode = useUiModeStore((s) => s.mode);
+    const setUiMode = useUiModeStore((s) => s.setMode);
+    const uiModeState = MODE_CONFIG[uiMode];
+    const uiModeSource = useUiModeStore((s) => s.source);
     const [usePagination, setUsePagination] = useState(DEFAULT_USE_PAGINATION);
     const USE_PAGINATION = usePagination;
     const [pageSize, setPageSize] = useState(120);
@@ -172,7 +201,7 @@ const CardLibrary: React.FC = () => {
     const [totalLength, setTotalLength] = useState<number | null>(null);
     const [pages, setPages] = useState<PageCache>({});
     const [isFetchingPage, setIsFetchingPage] = useState(false);
-    const [filtersHash, setFiltersHash] = useState<string>('');
+    const [filtersHash, setFiltersHash] = useState<string>(INITIAL_FILTERS_HASH);
     const [indexHasMore, setIndexHasMore] = useState(false);
     const [indexCursor, setIndexCursor] = useState<number | undefined>(undefined);
     const [indexTotalLength, setIndexTotalLength] = useState<number | null>(null);
@@ -204,6 +233,7 @@ const CardLibrary: React.FC = () => {
     const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'quality-high' | 'quality-low' | 'name-az' | 'name-za'>('newest');
     const [filterTiers, setFilterTiers] = useState<CardQualityTier[]>([]);
     const [filterTypes, setFilterTypes] = useState<CardType[]>([]);
+    const [representationMode, setRepresentationMode] = useState<'all' | 'cards-only'>('all');
     const [showFilters, setShowFilters] = useState(false);
 
     // Card Sets State
@@ -222,9 +252,10 @@ const CardLibrary: React.FC = () => {
     const [scrollAttaching, setScrollAttaching] = useState(false);
 
     // Image Generation State
-    const [imageGenState, setImageGenState] = useState<'idle' | 'crafting' | 'generating' | 'complete' | 'error'>('idle');
+    const [imageGenState, setImageGenState] = useState<'idle' | 'crafting' | 'generating' | 'looping' | 'complete' | 'error'>('idle');
     const [imageGenError, setImageGenError] = useState<string | null>(null);
-    const [imageProvider, setImageProvider] = useState<'gemini' | 'local-vision'>('gemini');
+    const [imageProvider, setImageProvider] = useState<'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media'>('hapa-ltx');
+    const [loopVideoProvider, setLoopVideoProvider] = useState<LoopVideoProvider>('hapa-ltx');
     const [localVisionStatus, setLocalVisionStatus] = useState<{ running: boolean }>({ running: false });
 
     // Lightbox State (for full-screen image view)
@@ -242,15 +273,72 @@ const CardLibrary: React.FC = () => {
     const [inspectorVideoPath, setInspectorVideoPath] = useState<string | null>(null);
     const [inspectorShowReveal, setInspectorShowReveal] = useState(false);
 
+    // Compute density-based settings
+    const gridCardHeight = useMemo(() => {
+        switch (uiModeState.dataDensity) {
+            case 'low': return 350;     // Larger cards, fewer per row
+            case 'medium': return 300;  // Default size
+            case 'high': return 250;    // Smaller cards, more per row
+            case 'ritual': return 320;  // Slightly larger for ritual mode
+            default: return 300;
+        }
+    }, [uiModeState.dataDensity]);
+
+    const showDetailedInfo = useMemo(() => {
+        // Show more details in inspect mode or high data density
+        return uiMode === 'inspect' || uiModeState.dataDensity === 'high' || uiModeState.dataDensity === 'ritual';
+    }, [uiMode, uiModeState.dataDensity]);
+
+    const inspectorColumnsClass = useMemo(() => {
+        // Adjust inspector layout based on data density
+        switch (uiModeState.dataDensity) {
+            case 'low': return 'grid-cols-1';      // Single column, simple
+            case 'medium': return 'grid-cols-2';   // Two columns
+            case 'high': return 'grid-cols-2';     // Two columns, more data
+            case 'ritual': return 'grid-cols-3';   // Three columns for ritual
+            default: return 'grid-cols-2';
+        }
+    }, [uiModeState.dataDensity]);
+
     // Reset inspector state when selected card changes
     useEffect(() => {
         setInspectorVideoPath(null);
         setInspectorShowReveal(false);
     }, [selected?.cardId]);
 
+    // React to UI mode changes - close inspector when mode changes to 'browse'
+    useEffect(() => {
+        if (uiMode === 'browse' && selected) {
+            setSelected(null);
+            setShowLightbox(false);
+        }
+    }, [uiMode, selected]);
+
     useEffect(() => {
         selectedRef.current = selected;
     }, [selected]);
+
+    useEffect(() => {
+        let cancelled = false;
+        const loadMediaDefaults = async () => {
+            try {
+                const settings = await window.electronAPI?.getPipelineSettings?.();
+                if (cancelled || !settings) return;
+                if (['hapa-ltx', 'openai-image', 'hapa-media'].includes(settings.imageProvider)) {
+                    setImageProvider(settings.imageProvider);
+                }
+                if (['hapa-ltx', 'sora-2', 'sora-2-pro', 'xai-grok-imagine', 'openrouter-veo-3.1'].includes(settings.videoLoopProvider)) {
+                    setLoopVideoProvider(settings.videoLoopProvider);
+                }
+            } catch {
+                // Keep local defaults if pipeline settings are not available.
+            }
+        };
+        loadMediaDefaults();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     useEffect(() => {
         cardsRef.current = cards;
@@ -459,16 +547,16 @@ const CardLibrary: React.FC = () => {
 
         return {
             ...entry,
-            mediaKind,
-            mediaLocalPath,
-            mediaRemoteUrl,
-            mediaMimeType,
-            messageContent,
-            messageRole,
-            attachmentCount,
-            hasVideo,
-            subType: cardRecord.subType,
-            derivedGif: cardRecord.derivedGif,
+            mediaKind: mediaKind || entry.mediaKind,
+            mediaLocalPath: mediaLocalPath || entry.mediaLocalPath,
+            mediaRemoteUrl: mediaRemoteUrl || entry.mediaRemoteUrl,
+            mediaMimeType: mediaMimeType || entry.mediaMimeType,
+            messageContent: messageContent || entry.messageContent,
+            messageRole: messageRole || entry.messageRole,
+            attachmentCount: attachmentCount ?? entry.attachmentCount,
+            hasVideo: hasVideo ?? entry.hasVideo,
+            subType: cardRecord.subType || entry.subType,
+            derivedGif: cardRecord.derivedGif || entry.derivedGif,
             cardRecord: mergedCardRecord,
         };
     };
@@ -555,7 +643,7 @@ const CardLibrary: React.FC = () => {
         }
     }, []);
 
-    const enrichWithCardRecords = async (entries: CardIndexEntry[]): Promise<CardIndexEntry[]> => {
+    const enrichWithCardRecords = useCallback(async (entries: CardIndexEntry[]): Promise<CardIndexEntry[]> => {
         const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as any;
         if (!api) return entries;
 
@@ -567,7 +655,11 @@ const CardLibrary: React.FC = () => {
                 const res = await api.nexusCardLatestBatch({ entries: batch });
                 const byId = (res && typeof res === 'object' ? res.recordsById : null) as any;
                 if (!byId || typeof byId !== 'object') return entries;
-                return entries.map((e) => mergeEntryWithRecord(e, byId[e.cardId]));
+                return entries.map((e) => {
+                    const merged = mergeEntryWithRecord(e, byId[e.cardId]);
+                    if (merged.cardRecord) merged.cardRecord = sanitizeCardRecord(merged.cardRecord);
+                    return merged;
+                });
             } catch {
                 return entries;
             }
@@ -600,7 +692,9 @@ const CardLibrary: React.FC = () => {
                     }
 
                     if (!rawRecord) return entry;
-                    return mergeEntryWithRecord(entry, rawRecord);
+                    const merged = mergeEntryWithRecord(entry, rawRecord);
+                    if (merged.cardRecord) merged.cardRecord = sanitizeCardRecord(merged.cardRecord);
+                    return merged;
                 } catch {
                     return entry;
                 }
@@ -608,7 +702,7 @@ const CardLibrary: React.FC = () => {
         );
 
         return enriched;
-    };
+    }, []);
 
     const mapIndexItemsToEntries = useCallback((items: any[]): CardIndexEntry[] => {
         return items
@@ -617,13 +711,26 @@ const CardLibrary: React.FC = () => {
                 if (!cardId) return null;
                 return {
                     cardId,
+                    cardType: data?.cardType,
                     name: typeof data?.name === 'string' ? data.name : undefined,
                     createdAt: typeof data?.createdAt === 'string' ? data.createdAt : '',
                     coreName: typeof data?.coreName === 'string' ? data.coreName : data?.cardId,
-                    thumbnail: typeof data?.thumbnail === 'string' ? data.thumbnail : undefined,
+                    coreKey: typeof data?.coreKey === 'string' ? data.coreKey : undefined,
+                    coreDiscoveryKey: typeof data?.coreDiscoveryKey === 'string' ? data.coreDiscoveryKey : undefined,
+                    thumbnail: typeof data?.thumbnail === 'string' ? toRenderableSrc(data.thumbnail) || undefined : undefined,
                     mediaKind: data?.mediaKind,
                     mediaLocalPath: typeof data?.mediaLocalPath === 'string' ? data.mediaLocalPath : undefined,
+                    mediaRemoteUrl: typeof data?.mediaRemoteUrl === 'string' ? toRenderableSrc(data.mediaRemoteUrl) || undefined : undefined,
+                    representativeThumbnail: typeof data?.representativeThumbnail === 'string' ? toRenderableSrc(data.representativeThumbnail) || undefined : undefined,
+                    representativeMediaLocalPath: typeof data?.representativeMediaLocalPath === 'string' ? data.representativeMediaLocalPath : undefined,
+                    representativeMediaKind: typeof data?.representativeMediaKind === 'string' ? data.representativeMediaKind : undefined,
                     parentCardId: typeof data?.parentCardId === 'string' ? data.parentCardId : undefined,
+                    provider: typeof data?.provider === 'string' ? data.provider : undefined,
+                    model: typeof data?.model === 'string' ? data.model : undefined,
+                    tier: typeof data?.tier === 'number' ? data.tier : undefined,
+                    memberOfSets: Array.isArray(data?.memberOfSets) ? data.memberOfSets : undefined,
+                    containedCards: Array.isArray(data?.containedCards) ? data.containedCards : undefined,
+                    containedCardCount: typeof data?.containedCardCount === 'number' ? data.containedCardCount : undefined,
                     raw: data,
                 } as CardIndexEntry;
             })
@@ -645,6 +752,9 @@ const CardLibrary: React.FC = () => {
                 cursor,
                 limit,
                 direction: 'reverse',
+                search: search.trim() || undefined,
+                sortBy,
+                filterTypes,
             });
 
             const items = Array.isArray(res?.items) ? res.items : [];
@@ -661,7 +771,7 @@ const CardLibrary: React.FC = () => {
                 totalLength: tl,
             };
         },
-        [mapIndexItemsToEntries],
+        [filterTypes, mapIndexItemsToEntries, search, sortBy],
     );
 
     const prefetchNextForPage = useCallback(
@@ -754,7 +864,7 @@ const CardLibrary: React.FC = () => {
         if (!USE_PAGINATION) return;
         if (isFetchingPage) return;
         if (typeof totalLength !== 'number') return;
-        const targetCursor = Math.max(0, totalLength - pageSize);
+        const targetCursor = Math.max(0, Math.floor(Math.max(0, totalLength - 1) / pageSize) * pageSize);
         void loadPage(targetCursor);
     }, [USE_PAGINATION, isFetchingPage, loadPage, pageSize, totalLength]);
 
@@ -807,8 +917,9 @@ const CardLibrary: React.FC = () => {
             filterTiers: [...filterTiers].sort(),
             filterTypes: [...filterTypes].sort(),
             activeSetId,
+            representationMode,
         });
-    }, [search, sortBy, filterTiers, filterTypes, activeSetId]);
+    }, [search, sortBy, filterTiers, filterTypes, activeSetId, representationMode]);
 
     useEffect(() => {
         if (!USE_PAGINATION) return;
@@ -878,12 +989,15 @@ const CardLibrary: React.FC = () => {
             try {
                 const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalRenderCap: 1000, globalPageSize: 120 };
                 const pageSize = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
-                const res = await api.nexusIndexPage({
-                    coreName: CARD_LIBRARY_CORE_NAME,
-                    cursor: undefined,
-                    limit: pageSize,
-                    direction: 'reverse',
-                });
+	                const res = await api.nexusIndexPage({
+	                    coreName: CARD_LIBRARY_CORE_NAME,
+	                    cursor: undefined,
+	                    limit: pageSize,
+	                    direction: 'reverse',
+	                    search: search.trim() || undefined,
+	                    sortBy,
+	                    filterTypes,
+	                });
 
                 const items = Array.isArray(res?.items) ? res.items : [];
                 const nextCursor =
@@ -939,28 +1053,12 @@ const CardLibrary: React.FC = () => {
                 setIndexHasMore(hasMore);
                 setIndexTotalLength(totalLength);
 
-                const pageEntries: CardIndexEntry[] = items
-                    .map((data: any) => {
-                        const cardId = String(data?.cardId || '');
-                        if (!cardId) return null;
-                        return {
-                            cardId,
-                            name: typeof data?.name === 'string' ? data.name : undefined,
-                            createdAt: typeof data?.createdAt === 'string' ? data.createdAt : '',
-                            coreName: typeof data?.coreName === 'string' ? data.coreName : data?.cardId,
-                            thumbnail: typeof data?.thumbnail === 'string' ? data.thumbnail : undefined,
-                            mediaKind: data?.mediaKind,
-                            mediaLocalPath: typeof data?.mediaLocalPath === 'string' ? data.mediaLocalPath : undefined,
-                            parentCardId: typeof data?.parentCardId === 'string' ? data.parentCardId : undefined,
-                            raw: data,
-                        } as CardIndexEntry;
-                    })
-                    .filter(Boolean) as CardIndexEntry[];
+	                const pageEntries = mapIndexItemsToEntries(items);
 
-                for (const e of pageEntries) {
-                    const existing = indexMapRef.current.get(e.cardId);
-                    indexMapRef.current.set(e.cardId, existing ? { ...existing, ...e } : e);
-                }
+	                for (const e of pageEntries) {
+	                    const existing = indexMapRef.current.get(e.cardId);
+	                    indexMapRef.current.set(e.cardId, existing ? { ...existing, ...e } : e);
+	                }
 
                 const merged = Array.from(indexMapRef.current.values());
                 merged.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1025,9 +1123,9 @@ const CardLibrary: React.FC = () => {
                         coreName: typeof data.coreName === 'string' ? data.coreName : undefined,
                         coreKey: typeof data.coreKey === 'string' ? data.coreKey : undefined,
                         coreDiscoveryKey: typeof data.coreDiscoveryKey === 'string' ? data.coreDiscoveryKey : undefined,
-                        thumbnail: typeof data.thumbnail === 'string' ? data.thumbnail : undefined,
-                        mediaKind: data.mediaKind,
-                        tier: data.tier,
+	                        thumbnail: typeof data.thumbnail === 'string' ? toRenderableSrc(data.thumbnail) || undefined : undefined,
+	                        mediaKind: data.mediaKind,
+	                        tier: data.tier,
                         parentCardId: data.parentCardId,
                         memberOfSets: data.memberOfSets,
                         containedCards: data.containedCards,
@@ -1075,38 +1173,25 @@ const CardLibrary: React.FC = () => {
             const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalRenderCap: 1000, globalPageSize: 120 };
             const pageSize = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
             const res = await api.nexusIndexPage({
-                coreName: CARD_LIBRARY_CORE_NAME,
-                cursor: undefined,
-                limit: pageSize,
-                direction: 'reverse',
-            });
+	                coreName: CARD_LIBRARY_CORE_NAME,
+	                cursor: undefined,
+	                limit: pageSize,
+	                direction: 'reverse',
+	                search: search.trim() || undefined,
+	                sortBy,
+	                filterTypes,
+	            });
 
             const items = Array.isArray(res?.items) ? res.items : [];
             const totalLength = typeof res?.totalLength === 'number' ? res.totalLength : null;
             setIndexTotalLength(totalLength);
 
-            const pageEntries: CardIndexEntry[] = items
-                .map((data: any) => {
-                    const cardId = String(data?.cardId || '');
-                    if (!cardId) return null;
-                    return {
-                        cardId,
-                        name: typeof data?.name === 'string' ? data.name : undefined,
-                        createdAt: typeof data?.createdAt === 'string' ? data.createdAt : '',
-                        coreName: typeof data?.coreName === 'string' ? data.coreName : data?.cardId,
-                        thumbnail: typeof data?.thumbnail === 'string' ? data.thumbnail : undefined,
-                        mediaKind: data?.mediaKind,
-                        mediaLocalPath: typeof data?.mediaLocalPath === 'string' ? data.mediaLocalPath : undefined,
-                        parentCardId: typeof data?.parentCardId === 'string' ? data.parentCardId : undefined,
-                        raw: data,
-                    } as CardIndexEntry;
-                })
-                .filter(Boolean) as CardIndexEntry[];
+	            const pageEntries = mapIndexItemsToEntries(items);
 
-            for (const e of pageEntries) {
-                const existing = indexMapRef.current.get(e.cardId);
-                indexMapRef.current.set(e.cardId, existing ? { ...existing, ...e } : e);
-            }
+	            for (const e of pageEntries) {
+	                const existing = indexMapRef.current.get(e.cardId);
+	                indexMapRef.current.set(e.cardId, existing ? { ...existing, ...e } : e);
+	            }
 
             const merged = Array.from(indexMapRef.current.values());
             merged.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1122,7 +1207,7 @@ const CardLibrary: React.FC = () => {
             }
         } catch {
         }
-    }, []);
+	    }, [filterTypes, mapIndexItemsToEntries, search, sortBy]);
 
     const refreshCardFromBackend = useCallback(async (cardId: string) => {
         if (!cardId) return;
@@ -1137,6 +1222,79 @@ const CardLibrary: React.FC = () => {
         setCards((prev) => prev.map((c) => (c.cardId === cardId ? { ...c, ...next } : c)));
         setSelected((prev) => (prev && prev.cardId === cardId ? { ...prev, ...next } : prev));
     }, [hydrateSelectedCardRecord]);
+
+    const cardById = useMemo(() => {
+        const map = new Map<string, CardIndexEntry>();
+        cards.forEach((card) => {
+            map.set(card.cardId, card);
+        });
+        return map;
+    }, [cards]);
+
+    const childCardsByParentId = useMemo(() => {
+        const map = new Map<string, CardIndexEntry[]>();
+        cards.forEach((card) => {
+            const parentId = card.cardRecord?.parentCardId || card.parentCardId;
+            if (!parentId) return;
+            const existing = map.get(parentId);
+            if (existing) {
+                existing.push(card);
+            } else {
+                map.set(parentId, [card]);
+            }
+        });
+        return map;
+    }, [cards]);
+
+    const isConsolidatedChildCard = useCallback((card: CardIndexEntry) => {
+        const parentId = card.cardRecord?.parentCardId || card.parentCardId;
+        if (!parentId) return false;
+        const memberOfSets = Array.isArray(card.memberOfSets)
+            ? card.memberOfSets
+            : Array.isArray(card.cardRecord?.memberOfSets)
+                ? card.cardRecord.memberOfSets
+                : [];
+        if (memberOfSets.some((set: any) => set?.setCardId === parentId)) return false;
+        const parent = cardById.get(parentId);
+        const parentType = parent?.cardType || parent?.cardRecord?.cardType || parent?.cardRecord?.kind;
+        if (parentType === 'set' || parentType === 'merged-set') return false;
+        if (card.mediaKind === 'image' || card.mediaKind === 'video' || card.mediaKind === 'audio') return true;
+        if (card.cardRecord?.image || card.cardRecord?.video || card.cardRecord?.audio) return true;
+        if (card.cardRecord?.extractionSource || card.cardRecord?.sourceImage) return true;
+        if (card.subType === 'generated') return true;
+        if (card.cardId.startsWith('img-') || card.cardId.startsWith('vid-')) return true;
+        if (typeof card.coreName === 'string' && (card.coreName.startsWith('img-') || card.coreName.startsWith('vid-'))) return true;
+        return false;
+    }, [cardById]);
+
+    const getRepresentativeMedia = useCallback((card: CardIndexEntry) => {
+        const ownImageSrc =
+            (card.representativeMediaKind === 'image' ? toRenderableSrc(card.representativeMediaLocalPath) : null) ||
+            toRenderableSrc(card.representativeThumbnail) ||
+            toRenderableSrc(card.mediaLocalPath) ||
+            toRenderableSrc(card.mediaRemoteUrl) ||
+            toRenderableSrc(card.thumbnail) ||
+            toRenderableSrc(card.cardRecord?.image?.localPath) ||
+            toRenderableSrc(card.cardRecord?.image?.remoteUrl) ||
+            card.cardRecord?.image?.dataUrl ||
+            toRenderableSrc(card.cardRecord?.mediaPrompts?.generated_image_local) ||
+            null;
+        const ownVideoSrc =
+            (card.representativeMediaKind === 'video' ? toRenderableSrc(card.representativeMediaLocalPath) : null) ||
+            toRenderableSrc(getCardVideoPath(card)) ||
+            toRenderableSrc(card.cardRecord?.video?.localPath) ||
+            toRenderableSrc(card.cardRecord?.video?.remoteUrl) ||
+            null;
+        const childCards = childCardsByParentId.get(card.cardId) || [];
+        const imageChild = childCards.find((child) => child.mediaKind === 'image' || child.cardRecord?.image);
+        const videoChild = childCards.find((child) => child.mediaKind === 'video' || child.cardRecord?.video);
+        const childImageSrc = imageChild ? toRenderableSrc(getCardImagePath(imageChild)) : null;
+        const childVideoSrc = videoChild ? toRenderableSrc(getCardVideoPath(videoChild)) : null;
+        return {
+            imageSrc: ownImageSrc || childImageSrc || null,
+            videoSrc: ownVideoSrc || childVideoSrc || null,
+        };
+    }, [childCardsByParentId]);
 
     useEffect(() => {
         const params = new URLSearchParams(location.search || '');
@@ -1179,12 +1337,15 @@ const CardLibrary: React.FC = () => {
             setIsFetchingMore(true);
             const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalPageSize: 120 };
             const pageSize = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
-            const res = await api.nexusIndexPage({
-                coreName: CARD_LIBRARY_CORE_NAME,
-                cursor: indexCursor,
-                limit: pageSize,
-                direction: 'reverse',
-            });
+	            const res = await api.nexusIndexPage({
+	                coreName: CARD_LIBRARY_CORE_NAME,
+	                cursor: indexCursor,
+	                limit: pageSize,
+	                direction: 'reverse',
+	                search: search.trim() || undefined,
+	                sortBy,
+	                filterTypes,
+	            });
 
             const items = Array.isArray(res?.items) ? res.items : [];
             const offset = typeof indexCursor === 'number' ? indexCursor : 0;
@@ -1226,28 +1387,12 @@ const CardLibrary: React.FC = () => {
 
             if (!items.length) return;
 
-            const pageEntries: CardIndexEntry[] = items
-                .map((data: any) => {
-                    const cardId = String(data?.cardId || '');
-                    if (!cardId) return null;
-                    return {
-                        cardId,
-                        name: typeof data?.name === 'string' ? data.name : undefined,
-                        createdAt: typeof data?.createdAt === 'string' ? data.createdAt : '',
-                        coreName: typeof data?.coreName === 'string' ? data.coreName : data?.cardId,
-                        thumbnail: typeof data?.thumbnail === 'string' ? data.thumbnail : undefined,
-                        mediaKind: data?.mediaKind,
-                        mediaLocalPath: typeof data?.mediaLocalPath === 'string' ? data.mediaLocalPath : undefined,
-                        parentCardId: typeof data?.parentCardId === 'string' ? data.parentCardId : undefined,
-                        raw: data,
-                    } as CardIndexEntry;
-                })
-                .filter(Boolean) as CardIndexEntry[];
+	            const pageEntries = mapIndexItemsToEntries(items);
 
-            for (const e of pageEntries) {
-                const existing = indexMapRef.current.get(e.cardId);
-                indexMapRef.current.set(e.cardId, existing ? { ...existing, ...e } : e);
-            }
+	            for (const e of pageEntries) {
+	                const existing = indexMapRef.current.get(e.cardId);
+	                indexMapRef.current.set(e.cardId, existing ? { ...existing, ...e } : e);
+	            }
 
             const merged = Array.from(indexMapRef.current.values());
             merged.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
@@ -1255,24 +1400,24 @@ const CardLibrary: React.FC = () => {
         } finally {
             setIsFetchingMore(false);
         }
-    }, [indexCursor, indexHasMore, isFetchingMore]);
+	    }, [filterTypes, indexCursor, indexHasMore, isFetchingMore, mapIndexItemsToEntries, search, sortBy]);
+
+    const loadGeminiModels = useCallback(async () => {
+        if (!window.electronAPI || !window.electronAPI.listGeminiModels) return;
+        try {
+            const models = await window.electronAPI.listGeminiModels();
+            if (Array.isArray(models) && models.length > 0) {
+                setGeminiModels(models as ModelInfo[]);
+            }
+        } catch (e) {
+            // eslint-disable-next-line no-console
+            console.error('Failed to load Gemini models for Card Library:', e);
+        }
+    }, []);
 
     useEffect(() => {
-        const loadGeminiModels = async () => {
-            if (!window.electronAPI || !window.electronAPI.listGeminiModels) return;
-            try {
-                const models = await window.electronAPI.listGeminiModels();
-                if (Array.isArray(models) && models.length > 0) {
-                    setGeminiModels(models as ModelInfo[]);
-                }
-            } catch (e) {
-                // eslint-disable-next-line no-console
-                console.error('Failed to load Gemini models for Card Library:', e);
-            }
-        };
-
         loadGeminiModels();
-    }, []);
+    }, [loadGeminiModels]);
 
     // Listen for loop video generation progress
     useEffect(() => {
@@ -1383,6 +1528,8 @@ const CardLibrary: React.FC = () => {
         setSelected(card);
         setEditingName(card.name || '');
         setIsEditingName(false);
+        // Set UI mode to inspect when selecting a card
+        setUiMode('inspect');
     };
 
     useEffect(() => {
@@ -1542,16 +1689,16 @@ const CardLibrary: React.FC = () => {
     // Mini thumbnail for lineage previews
     const getMiniThumbnailSrc = (card: CardIndexEntry): string | null => {
         if (card.mediaKind === 'image') {
-            return card.mediaLocalPath ? toFileUrl(card.mediaLocalPath) : card.thumbnail || card.mediaRemoteUrl || null;
+            return card.mediaLocalPath ? toFileUrl(card.mediaLocalPath) : toRenderableSrc(card.thumbnail) || toRenderableSrc(card.mediaRemoteUrl) || null;
         }
         if (card.mediaKind === 'video') {
             // For videos, use the thumbnail if available, or the cardRecord image dataUrl
-            if (card.thumbnail) return card.thumbnail;
-            if (card.cardRecord?.video?.thumbnail) return card.cardRecord.video.thumbnail;
+            if (card.thumbnail) return toRenderableSrc(card.thumbnail);
+            if (card.cardRecord?.video?.thumbnail) return toRenderableSrc(card.cardRecord.video.thumbnail);
             // Can't easily show video as mini preview, return null
             return null;
         }
-        if (card.thumbnail) return card.thumbnail;
+        if (card.thumbnail) return toRenderableSrc(card.thumbnail);
         // Check cardRecord for image dataUrl
         if (card.cardRecord?.image?.dataUrl) return card.cardRecord.image.dataUrl;
         return null;
@@ -1566,6 +1713,7 @@ const CardLibrary: React.FC = () => {
 
         // Only add pointer-events-none for non-video thumbnails (to prevent drag interference)
         const className = baseClassName;
+        const representativeMedia = getRepresentativeMedia(card);
 
         // HELL WEEK CARDS: Check for image in cardRecord.mediaPrompts
         const hellWeekImagePath = card.cardRecord?.mediaPrompts?.generated_image_local;
@@ -1635,7 +1783,7 @@ const CardLibrary: React.FC = () => {
         }
 
         if (card.mediaKind === 'image') {
-            const imageSrc = card.mediaLocalPath ? toFileUrl(card.mediaLocalPath) : card.thumbnail || card.mediaRemoteUrl;
+            const imageSrc = card.mediaLocalPath ? toFileUrl(card.mediaLocalPath) : toRenderableSrc(card.thumbnail) || toRenderableSrc(card.mediaRemoteUrl);
             if (imageSrc) {
                 // Get video path from card (new taxonomy children or legacy)
                 const videoPath = getCardVideoPath(card);
@@ -1730,15 +1878,15 @@ const CardLibrary: React.FC = () => {
             const rawVideoPath = card.mediaLocalPath ||
                 card.cardRecord?.mediaLocalPath ||
                 card.cardRecord?.video?.localPath;
-            const videoSrc = rawVideoPath ? toFileUrl(rawVideoPath) : card.mediaRemoteUrl;
+            const videoSrc = rawVideoPath ? toFileUrl(rawVideoPath) : toRenderableSrc(card.mediaRemoteUrl);
 
             if (videoSrc) {
                 // For grid view (small) - hover to play with thumbnail
                 if (!large) {
                     // Get thumbnail - use sourceImage, thumbnail, or generate from video
-                    const thumbSrc = card.thumbnail ||
+                    const thumbSrc = toRenderableSrc(card.thumbnail) ||
                         (card.cardRecord?.sourceImage?.localPath ? toFileUrl(card.cardRecord.sourceImage.localPath) : null) ||
-                        card.cardRecord?.thumbnail;
+                        toRenderableSrc(card.cardRecord?.thumbnail);
 
                     if (thumbSrc) {
                         return (
@@ -1811,11 +1959,12 @@ const CardLibrary: React.FC = () => {
         if (card.mediaKind === 'message') {
             const hasMedia = (card.attachmentCount || 0) > 0 || card.hasVideo;
             // If message has thumbnail from attachment, show it
-            if (card.thumbnail || card.mediaRemoteUrl) {
+            const messageThumbSrc = toRenderableSrc(card.thumbnail) || toRenderableSrc(card.mediaRemoteUrl);
+            if (messageThumbSrc) {
                 return (
                     <div className={large ? "w-full h-full relative" : `${className} relative`}>
                         <img
-                            src={card.thumbnail || card.mediaRemoteUrl}
+                            src={messageThumbSrc}
                             alt={card.cardId}
                             className={large ? "absolute inset-0 w-full h-full object-cover" : "w-full h-full object-cover"}
                         />
@@ -1873,9 +2022,56 @@ const CardLibrary: React.FC = () => {
             }
             // Fallback to image
             const imagePath = card.cardRecord?.image?.localPath || card.raw?.image?.localPath;
-            const src = card.thumbnail || card.mediaRemoteUrl || (imagePath ? toFileUrl(imagePath) : null);
+            const src = toRenderableSrc(card.thumbnail) || toRenderableSrc(card.mediaRemoteUrl) || (imagePath ? toFileUrl(imagePath) : null);
             if (src) {
                 return <img src={src} alt={card.cardId} className={className} style={{ imageRendering: 'pixelated' }} loading="lazy" />;
+            }
+        }
+
+        if (!card.mediaKind && (representativeMedia.imageSrc || representativeMedia.videoSrc)) {
+            if (!large) {
+                return (
+                    <HoverVideoThumbnail
+                        imageSrc={representativeMedia.imageSrc || VIDEO_THUMB_PLACEHOLDER}
+                        videoSrc={representativeMedia.videoSrc}
+                        alt={card.cardId}
+                        className={className}
+                        showLoopBadge={!!representativeMedia.videoSrc}
+                        badgePosition="top-right"
+                    />
+                );
+            }
+
+            if (representativeMedia.videoSrc) {
+                return (
+                    <div className="w-full h-full relative">
+                        <video
+                            src={representativeMedia.videoSrc}
+                            className="absolute inset-0 w-full h-full object-cover"
+                            autoPlay
+                            loop
+                            muted={globalMuted}
+                            playsInline
+                            preload="metadata"
+                        />
+                        <button
+                            onClick={(e) => { e.stopPropagation(); setGlobalMuted(!globalMuted); }}
+                            className="absolute bottom-2 right-2 p-2 bg-black/70 hover:bg-black/90 rounded-full transition-colors z-10"
+                            title={globalMuted ? 'Unmute' : 'Mute'}
+                            aria-label={globalMuted ? 'Unmute' : 'Mute'}
+                        >
+                            <rux-icon
+                                icon={globalMuted ? 'volume-off' : 'volume-up'}
+                                size="small"
+                                className="text-white"
+                            ></rux-icon>
+                        </button>
+                    </div>
+                );
+            }
+
+            if (representativeMedia.imageSrc) {
+                return <img src={representativeMedia.imageSrc} alt={card.cardId} className={large ? "absolute inset-0 w-full h-full object-cover" : className} loading="lazy" />;
             }
         }
 
@@ -1896,7 +2092,7 @@ const CardLibrary: React.FC = () => {
         }
 
         if (card.thumbnail) {
-            return <img src={card.thumbnail} alt={card.cardId} className={className} loading="lazy" />;
+            return <img src={toRenderableSrc(card.thumbnail) || ''} alt={card.cardId} className={className} loading="lazy" />;
         }
 
         return (
@@ -1907,7 +2103,7 @@ const CardLibrary: React.FC = () => {
     };
 
     const filteredCards = useMemo(() => {
-        const source = USE_PAGINATION ? (pages.current?.items ?? []) : cards;
+        const source = cards;
         let result = [...source];
 
         // Filter by Card Set (first, to narrow scope)
@@ -1919,6 +2115,10 @@ const CardLibrary: React.FC = () => {
                 if (parentId && setCardIdSet.has(parentId)) return true;
                 return false;
             });
+        }
+
+        if (representationMode === 'cards-only') {
+            result = result.filter((c) => !isConsolidatedChildCard(c));
         }
 
         // Text search filter
@@ -1968,7 +2168,7 @@ const CardLibrary: React.FC = () => {
         });
 
         return result;
-    }, [USE_PAGINATION, pages.current, cards, search, filterTiers, filterTypes, sortBy, activeSetId, activeSetCardIds]);
+    }, [cards, search, filterTiers, filterTypes, sortBy, activeSetId, activeSetCardIds, representationMode, isConsolidatedChildCard]);
 
     const displayCards = useMemo(() => filteredCards, [filteredCards]);
 
@@ -2020,16 +2220,7 @@ const CardLibrary: React.FC = () => {
         totalLength,
     ]);
 
-    const {
-        pageNumber,
-        pageCount,
-        showingA,
-        showingB,
-        currentHasMore,
-        nextCursorValue,
-        canGoPrev,
-        canGoNext,
-    } = pagingView;
+    const { pageNumber, pageCount, showingA, showingB, currentHasMore, nextCursorValue, canGoPrev, canGoNext } = pagingView;
 
     const gridHeightStyle = useMemo(() => ({ height: 'calc(100vh - 220px)' }), []);
 
@@ -2092,18 +2283,7 @@ const CardLibrary: React.FC = () => {
         nextCursorValue,
     ]);
 
-    const gridOnRequestMore = useCallback(() => {
-        if (!USE_PAGINATION) {
-            requestMoreCards();
-            return;
-        }
-        if (isFetchingPage) return;
-        if (!pages.next) return; // only advance when prefetched
-        if (!canGoNext) return;
-        goNext();
-    }, [USE_PAGINATION, canGoNext, goNext, isFetchingPage, pages.next, requestMoreCards]);
-
-    // Calculate lineage (ancestors/descendants) for all cards
+	    // Calculate lineage (ancestors/descendants) for all cards
     const lineageMap = useMemo(() => {
         if (cards.length === 0) return new Map<string, LineageInfo>();
 
@@ -2136,12 +2316,13 @@ const CardLibrary: React.FC = () => {
                     filterTypes,
                     sortBy,
                     activeSetId,
+                    representationMode,
                     activeSetCardIdsLength: activeSetCardIds.length,
                 },
                 filtersUpdatedAt: new Date().toISOString(),
             };
         } catch {}
-    }, [filteredCards.length, search, filterTiers, filterTypes, sortBy, activeSetId, activeSetCardIds.length]);
+    }, [filteredCards.length, search, filterTiers, filterTypes, sortBy, activeSetId, representationMode, activeSetCardIds.length]);
 
     // Calculate tier distribution for stats
     const tierStats = useMemo(() => {
@@ -2156,19 +2337,15 @@ const CardLibrary: React.FC = () => {
     }, [cards]);
 
     // Helper to find related cards
-    const findCardById = (cardId: string) => cards.find(c => c.cardId === cardId);
+    const findCardById = (cardId: string) => cardById.get(cardId);
 
     const getParentCard = (card: CardIndexEntry) => {
-        const parentId = card.cardRecord?.parentCardId;
-        return parentId ? findCardById(parentId) : null;
+        const parentId = card.cardRecord?.parentCardId || card.parentCardId;
+        return parentId ? findCardById(parentId) || null : null;
     };
 
     const getChildCards = (card: CardIndexEntry) => {
-        // Search for children by their parentCardId reference (more robust)
-        return cards.filter(c =>
-            c.cardRecord?.parentCardId === card.cardId ||
-            c.parentCardId === card.cardId
-        );
+        return childCardsByParentId.get(card.cardId) || [];
     };
 
     const getSiblingCards = (card: CardIndexEntry) => {
@@ -2343,13 +2520,12 @@ const CardLibrary: React.FC = () => {
         // Clean path for backend (remove file protocol, fix slashes for Windows)
         let cleanPath = imagePath;
         if (cleanPath.startsWith('file://')) {
-            cleanPath = cleanPath.replace('file:///', '').replace('file://', '');
+            try {
+                cleanPath = decodeURIComponent(new URL(cleanPath).pathname);
+            } catch {
+                cleanPath = cleanPath.replace('file:///', '/').replace('file://', '');
+            }
         }
-        // Normalize slashes for consistency if needed, though Electron usually handles / okay
-        // But some parts of this app enforce backslashes. Let's be safe.
-        cleanPath = cleanPath.replace(/\//g, '\\');
-        // If it starts with a backslash on Windows but no drive letter, it might be an issue, 
-        // but typically 'C:/...' becomes 'C:\...' which is fine.
 
         setHwVideoGenStatus('generating');
         try {
@@ -2361,6 +2537,7 @@ const CardLibrary: React.FC = () => {
                 imageOrder: 0,
                 originalPrompt: rec.mediaPrompts?.base_image || `Image of ${rec.name || selected.name}`,
                 cardName: rec.name || selected.name,
+                provider: loopVideoProvider,
             });
             setHwVideoGenStatus('complete');
 
@@ -2485,7 +2662,7 @@ const CardLibrary: React.FC = () => {
     };
 
     // Generate image for card using AI (supports series continuation)
-    const handleGenerateImage = async () => {
+    const handleGenerateImage = async (autoCreateLoop = false) => {
         if (!selected || !window.electronAPI?.generateImageForCard) return;
 
         // Extract context from the card - ENHANCED to handle wormhole documents
@@ -2569,6 +2746,7 @@ const CardLibrary: React.FC = () => {
             previousPrompt: lastImage.craftedPrompt,
             previousImagePath: lastImage.localPath,
         } : undefined;
+        const providerForRun = imageProvider;
 
         try {
             setImageGenState('crafting');
@@ -2583,7 +2761,7 @@ const CardLibrary: React.FC = () => {
             const result = await window.electronAPI.generateImageForCard({
                 cardContext,
                 seriesContext,
-                provider: imageProvider
+                provider: providerForRun
             });
 
             if (result.success && result.localPath) {
@@ -2618,7 +2796,7 @@ const CardLibrary: React.FC = () => {
 
                     // Generation metadata
                     generationPrompt: result.craftedPrompt,
-                    generationModel: imageProvider,
+                    generationModel: providerForRun,
                     generationIndex: imageNumber,
                     seriesContext: seriesContext ? {
                         previousPrompt: seriesContext.previousPrompt,
@@ -2710,7 +2888,43 @@ const CardLibrary: React.FC = () => {
                     console.error('[ImageGen] Failed to add to library index:', err);
                 }
 
-                setImageGenState('complete');
+                let loopFailed = false;
+                if (autoCreateLoop && window.electronAPI?.createLoopVideoForImage) {
+                    setImageGenState('looping');
+                    setLoopGenStatus(prev => ({
+                        ...prev,
+                        [imageCardId]: { status: 'generating', message: `Creating ${loopVideoProvider} loop...` },
+                    }));
+
+                    try {
+                        const loopResult = await window.electronAPI.createLoopVideoForImage({
+                            parentCardId: imageCardId,
+                            imageId: imageCardId,
+                            imagePath: result.localPath,
+                            originalPrompt: result.craftedPrompt || '',
+                            cardName: imageCardRecord.title,
+                            imageOrder: imageNumber - 1,
+                            provider: loopVideoProvider,
+                        });
+
+                        if (loopResult?.success) {
+                            setLoopGenStatus(prev => ({
+                                ...prev,
+                                [imageCardId]: { status: 'complete', message: 'Loop video created!' },
+                            }));
+                        }
+                    } catch (loopErr: any) {
+                        loopFailed = true;
+                        console.error('[ImageGen] Image created, loop generation failed:', loopErr);
+                        setLoopGenStatus(prev => ({
+                            ...prev,
+                            [imageCardId]: { status: 'error', message: loopErr?.message || 'Loop generation failed' },
+                        }));
+                        setImageGenError(`Image created, loop failed: ${loopErr?.message || 'unknown error'}`);
+                    }
+                }
+
+                setImageGenState(loopFailed ? 'error' : 'complete');
 
                 // Reload cards to show the new image card
                 await refreshIndexHead(imageCardId);
@@ -2842,6 +3056,7 @@ const CardLibrary: React.FC = () => {
                 originalPrompt: img.craftedPrompt || '',
                 cardName: img.isCard ? (img.label || `Image #${img.creationOrder + 1}`) : (selected.name || 'Untitled'),
                 imageOrder: img.creationOrder,
+                provider: loopVideoProvider,
             });
 
             if (result.success) {
@@ -2977,6 +3192,7 @@ const CardLibrary: React.FC = () => {
                 originalPrompt: imagePrompt,
                 cardName: imageName,
                 imageOrder: imageCard.cardRecord?.generationIndex || 0,
+                provider: loopVideoProvider,
             });
 
             if (result.success) {
@@ -3554,6 +3770,19 @@ const CardLibrary: React.FC = () => {
                             </select>
                         </div>
 
+                        <div className="flex items-center gap-2">
+                            <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">View:</span>
+                            <select
+                                value={representationMode}
+                                onChange={(e) => setRepresentationMode(e.target.value as 'all' | 'cards-only')}
+                                className="bg-gray-900 border border-gray-700 rounded px-2 py-1 text-xs text-gray-300 focus:border-purple-500 focus:outline-none"
+                                title="Representation filter"
+                            >
+                                <option value="all">All Entries</option>
+                                <option value="cards-only">Consolidated Cards</option>
+                            </select>
+                        </div>
+
                         <div className="h-4 w-px bg-gray-700"></div>
 
                         {/* Tier Filter */}
@@ -3662,7 +3891,7 @@ const CardLibrary: React.FC = () => {
                     background: rgba(255, 255, 255, 0.1);
                     border-radius: 3px;
                 }
-                
+
                 @keyframes pulse-border {
                     0% { border-color: rgba(34, 211, 238, 0.3); box-shadow: 0 0 0 rgba(34, 211, 238, 0); }
                     50% { border-color: rgba(34, 211, 238, 0.8); box-shadow: 0 0 20px rgba(34, 211, 238, 0.3); }
@@ -3794,18 +4023,17 @@ const CardLibrary: React.FC = () => {
 
                         {/* Pagination path (phase A) */}
                         {USE_PAGINATION && displayCards.length > 0 && (
-                            <VirtualCardGrid
-                                cards={displayCards}
-                                onCardClick={(card, e) => handleCardClick(card, e)}
-                                onCardDragStart={(e, card) => handleDragStart(e, card)}
-                                getPortalColorMode={(card) => (card?.provider === 'revid' ? 'red' : 'blue')}
-                                selectedCardId={selected?.cardId}
-                                className="flex-1 min-h-0 h-full pb-10"
-                                cardHeight={300}
-                                onRequestMore={gridOnRequestMore}
-                                isFetchingMore={isFetchingPage}
-                                hasMore={!!pages.next || currentHasMore || canGoNext}
-                                renderCard={(card) => {
+	                            <VirtualCardGrid
+	                                key={`pagination-${pageCursor}-${pageSize}`}
+	                                cards={displayCards}
+	                                onCardClick={(card, e) => handleCardClick(card, e)}
+	                                onCardDragStart={(e, card) => handleDragStart(e, card)}
+	                                getPortalColorMode={(card) => (card?.provider === 'revid' ? 'red' : 'blue')}
+	                                selectedCardId={selected?.cardId}
+	                                className="flex-1 min-h-0 h-full pb-10"
+	                                cardHeight={gridCardHeight}
+	                                isFetchingMore={isFetchingPage}
+	                                renderCard={(card) => {
                                     const quality = calculateCardQuality(card);
                                     const isSetCard = card.cardType === 'set';
                                     const isMergedSet = card.cardType === 'merged-set';
@@ -3834,7 +4062,7 @@ const CardLibrary: React.FC = () => {
                                 getPortalColorMode={(card) => (card?.provider === 'revid' ? 'red' : 'blue')}
                                 selectedCardId={selected?.cardId}
                                 className="flex-1 min-h-0 h-full pb-10"
-                                cardHeight={300}
+                                cardHeight={gridCardHeight}
                                 onRequestMore={requestMoreCards}
                                 isFetchingMore={isFetchingMore}
                                 hasMore={indexHasMore}
@@ -4070,7 +4298,7 @@ const CardLibrary: React.FC = () => {
                             .holo-tr { top: 0; right: 0; border-width: 2px 2px 0 0; }
                             .holo-bl { bottom: 0; left: 0; border-width: 0 0 2px 2px; }
                             .holo-br { bottom: 0; right: 0; border-width: 0 2px 2px 0; }
-                            
+
 
                             .tech-text {
                                 font-family: 'Courier New', monospace;
@@ -4087,7 +4315,11 @@ const CardLibrary: React.FC = () => {
                                     <div className="h-16 bg-gray-900/20 border-b border-cyan-900/30 p-4 flex items-center justify-between">
                                         <span className="text-cyan-400 font-bold tracking-widest">ARTIFACT ANALYSIS</span>
                                         <button
-                                            onClick={() => { setSelected(null); setShowLightbox(false); }}
+                                            onClick={() => {
+                                                setSelected(null);
+                                                setShowLightbox(false);
+                                                setUiMode('browse');
+                                            }}
                                             className="p-2 text-cyan-600 hover:text-white"
                                             title="Close Inspector"
                                             aria-label="Close Inspector"
@@ -4097,7 +4329,7 @@ const CardLibrary: React.FC = () => {
                                     </div>
 
                                     {/* Content Grid */}
-                                    <div className="flex-1 grid grid-cols-12 overflow-hidden">
+                                    <div className={`flex-1 grid ${uiModeState.dataDensity === 'low' ? 'grid-cols-1' : 'grid-cols-12'} overflow-hidden`}>
                                         {/* Left Column: Visuals & Pipeline */}
                                         <div className="col-span-5 bg-gray-900/30 border-r border-cyan-900/30 p-6 flex flex-col gap-6 overflow-y-auto custom-scrollbar relative">
                                             {/* Holo Projector */}
@@ -4619,7 +4851,7 @@ const CardLibrary: React.FC = () => {
                                                     })()}
 
                                                     {/* Truth Analysis Section */}
-                                                    {(() => {
+                                                    {showDetailedInfo && (() => {
                                                         const rec = selected.cardRecord || {};
                                                         const truth = rec.truthAnalysis;
                                                         if (!truth || (!truth.facts?.length && !truth.desires?.length)) return null;
@@ -5083,7 +5315,25 @@ const CardLibrary: React.FC = () => {
                                                         )}
 
                                                         {/* Provider Selector */}
-                                                        <div className="flex gap-2 mb-2 bg-gray-900/50 p-1 rounded-lg">
+                                                        <div className="flex flex-wrap gap-2 mb-2 bg-gray-900/50 p-1 rounded-lg">
+                                                            <button
+                                                                onClick={() => setImageProvider('hapa-ltx')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${imageProvider === 'hapa-ltx'
+                                                                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                            >
+                                                                Hapa LTX
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setImageProvider('openai-image')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${imageProvider === 'openai-image'
+                                                                    ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                            >
+                                                                OpenAI Image
+                                                            </button>
                                                             <button
                                                                 onClick={() => setImageProvider('gemini')}
                                                                 className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${imageProvider === 'gemini'
@@ -5092,6 +5342,15 @@ const CardLibrary: React.FC = () => {
                                                                     }`}
                                                             >
                                                                 Gemini (Cloud)
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setImageProvider('hapa-media')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${imageProvider === 'hapa-media'
+                                                                    ? 'bg-green-500/20 text-green-400 border border-green-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                            >
+                                                                Hapa Media
                                                             </button>
                                                             <button
                                                                 onClick={() => setImageProvider('local-vision')}
@@ -5107,6 +5366,59 @@ const CardLibrary: React.FC = () => {
                                                             </button>
                                                         </div>
 
+                                                        <div className="flex flex-wrap gap-2 mb-2 bg-gray-900/50 p-1 rounded-lg">
+                                                            <button
+                                                                onClick={() => setLoopVideoProvider('hapa-ltx')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${loopVideoProvider === 'hapa-ltx'
+                                                                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                                title="Create loops with the local Hapa LTX node"
+                                                            >
+                                                                Loop: Hapa LTX
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setLoopVideoProvider('sora-2')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${loopVideoProvider === 'sora-2'
+                                                                    ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                                title="Create paid loops with OpenAI Sora 2"
+                                                            >
+                                                                Loop: Sora 2
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setLoopVideoProvider('sora-2-pro')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${loopVideoProvider === 'sora-2-pro'
+                                                                    ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                                title="Create paid loops with OpenAI Sora 2 Pro"
+                                                            >
+                                                                Loop: Sora Pro
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setLoopVideoProvider('xai-grok-imagine')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${loopVideoProvider === 'xai-grok-imagine'
+                                                                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                                title="Create paid loops with xAI Grok Imagine"
+                                                            >
+                                                                Loop: Grok
+                                                            </button>
+                                                            <button
+                                                                onClick={() => setLoopVideoProvider('openrouter-veo-3.1')}
+                                                                className={`flex-1 py-1.5 text-xs font-bold rounded transition-colors ${loopVideoProvider === 'openrouter-veo-3.1'
+                                                                    ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                                                                    : 'text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                                title="Create paid loops with OpenRouter Veo 3.1"
+                                                            >
+                                                                Loop: Veo 3.1
+                                                            </button>
+                                                        </div>
+
                                                         {/* Local Vision Status Warning */}
                                                         {imageProvider === 'local-vision' && !localVisionStatus.running && (
                                                             <div className="mb-2 px-2 py-1.5 bg-red-900/20 border border-red-500/30 rounded text-[10px] text-red-300 flex items-center gap-2">
@@ -5118,7 +5430,7 @@ const CardLibrary: React.FC = () => {
 
                                                         {/* Generate Button */}
                                                         <button
-                                                            onClick={handleGenerateImage}
+                                                            onClick={() => handleGenerateImage(false)}
                                                             disabled={
                                                                 (imageGenState !== 'idle' && imageGenState !== 'error') ||
                                                                 (imageProvider === 'local-vision' && !localVisionStatus.running)
@@ -5127,7 +5439,7 @@ const CardLibrary: React.FC = () => {
                                                                 ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
                                                                 : imageGenState === 'error'
                                                                     ? 'bg-red-500/20 border-red-500/50 text-red-400'
-                                                                    : imageGenState === 'crafting' || imageGenState === 'generating'
+                                                                    : imageGenState === 'crafting' || imageGenState === 'generating' || imageGenState === 'looping'
                                                                         ? 'bg-cyan-500/10 border-cyan-500/50 text-cyan-400 animate-neon-pulse'
                                                                         : 'bg-cyan-500/10 border-cyan-500/50 text-cyan-400 hover:bg-cyan-500/20 hover:shadow-[0_0_20px_rgba(34,211,238,0.3)]'
                                                                 }`}
@@ -5141,6 +5453,11 @@ const CardLibrary: React.FC = () => {
                                                                 <>
                                                                     <rux-icon icon="brush" size="small" className="animate-spin"></rux-icon>
                                                                     <span className="text-sm font-bold uppercase tracking-wider">Manifesting #{imageCount + 1}...</span>
+                                                                </>
+                                                            ) : imageGenState === 'looping' ? (
+                                                                <>
+                                                                    <rux-icon icon="movie" size="small" className="animate-spin"></rux-icon>
+                                                                    <span className="text-sm font-bold uppercase tracking-wider">Creating Loop...</span>
                                                                 </>
                                                             ) : imageGenState === 'complete' ? (
                                                                 <>
@@ -5160,6 +5477,19 @@ const CardLibrary: React.FC = () => {
                                                                     </span>
                                                                 </>
                                                             )}
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleGenerateImage(true)}
+                                                            disabled={
+                                                                (imageGenState !== 'idle' && imageGenState !== 'error') ||
+                                                                (imageProvider === 'local-vision' && !localVisionStatus.running)
+                                                            }
+                                                            className="w-full p-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                                                        >
+                                                            <rux-icon icon="movie" size="small"></rux-icon>
+                                                            <span className="text-xs font-bold uppercase tracking-wider">
+                                                                Create Image + Loop
+                                                            </span>
                                                         </button>
                                                     </div>
                                                 );
@@ -5580,7 +5910,7 @@ const CardLibrary: React.FC = () => {
                 </div>
             )}
 
-            
+
 
             {/* Scroll Picker Modal */}
             {showScrollPicker && selected && (

@@ -13,6 +13,10 @@ from enum import Enum
 from .models import NodeStatus
 
 
+def _node_root(env_name: str, token: str) -> str:
+    return os.environ.get(env_name, token)
+
+
 class NodeState(str, Enum):
     """Node lifecycle states"""
     REGISTERED = "registered"
@@ -28,7 +32,7 @@ class NodeState(str, Enum):
 
 class NodeDefinition:
     """Registered node type definition"""
-    
+
     def __init__(self, data: Dict[str, Any]):
         self.node_type = data["node_type"]
         self.display_name = data["display_name"]
@@ -39,7 +43,7 @@ class NodeDefinition:
         self.capabilities = data.get("capabilities", [])
         self.auto_start = data.get("auto_start", False)
         self.requirements = data.get("requirements", {})
-        
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "node_type": self.node_type,
@@ -56,7 +60,7 @@ class NodeDefinition:
 
 class NodeInstance:
     """Running node instance"""
-    
+
     def __init__(self, node_type: str, instance_id: str, port: int, pid: int):
         self.node_type = node_type
         self.instance_id = instance_id
@@ -66,7 +70,7 @@ class NodeInstance:
         self.started_at = datetime.utcnow()
         self.process: Optional[subprocess.Popen] = None
         self.logs_path = f"/tmp/hapa-nodes/{instance_id}.log"
-        
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "node_type": self.node_type,
@@ -81,10 +85,10 @@ class NodeInstance:
 
 class NodeRegistry:
     """Central registry for node types and instances"""
-    
+
     def __init__(self):
         self.registry_path = Path(os.environ.get(
-            "HAPA_REGISTRY_PATH", 
+            "HAPA_REGISTRY_PATH",
             Path.home() / ".hapa_node_registry.json"
         ))
         self.log_dir = Path(os.environ.get(
@@ -97,17 +101,17 @@ class NodeRegistry:
         self.auto_restart = os.environ.get(
             "HAPA_LAUNCHER_AUTO_RESTART", "false"
         ).lower() == "true"
-        
+
         self.definitions: Dict[str, NodeDefinition] = {}
         self.instances: Dict[str, NodeInstance] = {}
-        
+
         # Ensure log directory exists
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        
+
         # Load registry
         self._load_registry()
         self._register_default_nodes()
-    
+
     def _load_registry(self):
         """Load registry from disk"""
         if self.registry_path.exists():
@@ -118,7 +122,7 @@ class NodeRegistry:
                         self.definitions[node_type] = NodeDefinition(node_data)
             except Exception as e:
                 print(f"Failed to load registry: {e}")
-    
+
     def _save_registry(self):
         """Save registry to disk"""
         data = {
@@ -129,10 +133,10 @@ class NodeRegistry:
                 for node_type, defn in self.definitions.items()
             }
         }
-        
+
         with open(self.registry_path, "w") as f:
             json.dump(data, f, indent=2)
-    
+
     def _register_default_nodes(self):
         """Register standard Hapa nodes"""
         defaults = [
@@ -142,7 +146,7 @@ class NodeRegistry:
                 "description": "Image generation with mflux",
                 "launch_config": {
                     "command": "python -m hapa_media_node",
-                    "cwd": "/Users/calderwong/hapa-mlx-station",
+                    "cwd": _node_root("HAPA_MLX_STATION_ROOT", "$HAPA_MLX_STATION_ROOT"),
                     "env": {"HAPA_MEDIA_NODE_PORT": "8723"}
                 },
                 "default_port": 8723,
@@ -155,7 +159,7 @@ class NodeRegistry:
                 "description": "Router for multiple media nodes",
                 "launch_config": {
                     "command": "python -m hapa_media_node hub",
-                    "cwd": "/Users/calderwong/hapa-mlx-station",
+                    "cwd": _node_root("HAPA_MLX_STATION_ROOT", "$HAPA_MLX_STATION_ROOT"),
                     "env": {"HAPA_MEDIA_HUB_PORT": "8726"}
                 },
                 "default_port": 8726,
@@ -168,7 +172,7 @@ class NodeRegistry:
                 "description": "Sovereign local LLM service",
                 "launch_config": {
                     "command": "python -m uvicorn src.server:app --host 127.0.0.1 --port $PORT",
-                    "cwd": "/Users/calderwong/Desktop/hapa-llada-node",
+                    "cwd": _node_root("HAPA_LLADA_NODE_ROOT", "$HAPA_LLADA_NODE_ROOT"),
                     "env": {"PORT": "8085"}
                 },
                 "default_port": 8085,
@@ -181,7 +185,7 @@ class NodeRegistry:
                 "description": "Local API+UI+CLI scaffold",
                 "launch_config": {
                     "command": "python -m consul_node",
-                    "cwd": "/Users/calderwong/Desktop/Consul Node Proto",
+                    "cwd": _node_root("HAPA_CONSUL_NODE_ROOT", "$HAPA_CONSUL_NODE_ROOT"),
                     "env": {"CONSUL_NODE_PORT": "8731"}
                 },
                 "default_port": 8731,
@@ -194,7 +198,7 @@ class NodeRegistry:
                 "description": "3D audio stem visualizer",
                 "launch_config": {
                     "command": "python -m hapa_luminastem_node",
-                    "cwd": "/Users/calderwong/Desktop/hapa-luminastem-station",
+                    "cwd": _node_root("HAPA_LUMINASTEM_STATION_ROOT", "$HAPA_LUMINASTEM_STATION_ROOT"),
                     "env": {"HAPA_LUMINASTEM_PORT": "8732"}
                 },
                 "default_port": 8732,
@@ -207,7 +211,7 @@ class NodeRegistry:
                 "description": "Parity API for CLI/library",
                 "launch_config": {
                     "command": "npm run dev:parity-api",
-                    "cwd": "/Users/calderwong/Desktop/pulse-node-proto-dev/hapa-cultivation-suite",
+                    "cwd": _node_root("HAPA_CULTIVATION_SUITE_ROOT", "$HAPA_CULTIVATION_SUITE_ROOT"),
                     "env": {"PORT": "8787"}
                 },
                 "default_port": 8787,
@@ -220,7 +224,7 @@ class NodeRegistry:
                 "description": "Recording Lore and Canon (.bardClass)",
                 "launch_config": {
                     "command": "python -m hapa_lore_node",
-                    "cwd": "/Users/calderwong/Desktop/hapa-lore-node",
+                    "cwd": _node_root("HAPA_LORE_NODE_ROOT", "$HAPA_LORE_NODE_ROOT"),
                     "env": {"HAPA_LORE_NODE_PORT": "8734"}
                 },
                 "default_port": 8734,
@@ -233,7 +237,7 @@ class NodeRegistry:
                 "description": "Centralized task management",
                 "launch_config": {
                     "command": "npm start",
-                    "cwd": "/Users/calderwong/Desktop/hapa-open-tasks-node",
+                    "cwd": _node_root("HAPA_OPEN_TASKS_NODE_ROOT", "$HAPA_OPEN_TASKS_NODE_ROOT"),
                     "env": {"HAPA_OPEN_TASKS_PORT": "8735"}
                 },
                 "default_port": 8735,
@@ -246,7 +250,7 @@ class NodeRegistry:
                 "description": "Swift-native cryptography service",
                 "launch_config": {
                     "command": "./.build/debug/hapa-crypto-node serve --port $PORT",
-                    "cwd": "/Users/calderwong/Desktop/hapa-crypto-node",
+                    "cwd": _node_root("HAPA_CRYPTO_NODE_ROOT", "$HAPA_CRYPTO_NODE_ROOT"),
                     "env": {"PORT": "8736"}
                 },
                 "default_port": 8736,
@@ -254,88 +258,88 @@ class NodeRegistry:
                 "capabilities": ["encryption", "signatures", "identity", "hashing"]
             }
         ]
-        
+
         for node_data in defaults:
             if node_data["node_type"] not in self.definitions:
                 self.definitions[node_data["node_type"]] = NodeDefinition(node_data)
-        
+
         self._save_registry()
-    
+
     def register_node(self, node_data: Dict[str, Any]) -> NodeDefinition:
         """Register a new node type"""
         node_type = node_data["node_type"]
-        
+
         if node_type in self.definitions:
             # Update existing
             self.definitions[node_type] = NodeDefinition(node_data)
         else:
             # Create new
             self.definitions[node_type] = NodeDefinition(node_data)
-        
+
         self._save_registry()
         return self.definitions[node_type]
-    
+
     def get_node_definition(self, node_type: str) -> Optional[NodeDefinition]:
         """Get node definition by type"""
         return self.definitions.get(node_type)
-    
+
     def list_definitions(self) -> List[NodeDefinition]:
         """List all registered node types"""
         return list(self.definitions.values())
-    
+
     async def launch_node(
-        self, 
+        self,
         node_type: str,
         instance_id: Optional[str] = None,
         port: Optional[int] = None,
         env_overrides: Optional[Dict[str, str]] = None
     ) -> NodeInstance:
         """Launch a node instance"""
-        
+
         # Get definition
         defn = self.definitions.get(node_type)
         if not defn:
             raise ValueError(f"Node type '{node_type}' not registered")
-        
+
         # Check instance limit
         type_instances = [i for i in self.instances.values() if i.node_type == node_type]
         if len(type_instances) >= self.max_instances:
             raise ValueError(f"Max instances ({self.max_instances}) reached for {node_type}")
-        
+
         # Generate instance ID
         if not instance_id:
             instance_id = f"{node_type}-{len(self.instances):03d}"
-        
+
         # Use default port if not specified
         if not port:
             port = defn.default_port
-        
+
         # Check port availability
         for inst in self.instances.values():
             if inst.port == port and inst.status in [NodeState.RUNNING, NodeState.HEALTHY]:
                 raise ValueError(f"Port {port} already in use")
-        
+
         # Prepare environment
         env = os.environ.copy()
         env.update(defn.launch_config.get("env", {}))
         if env_overrides:
             env.update(env_overrides)
-        
+
         # Set port in environment
         if "PORT" in env:
             env["PORT"] = str(port)
         for key in env:
             if "PORT" in key:
                 env[key] = str(port)
-        
+
         # Prepare command
         command = defn.launch_config["command"]
         cwd = defn.launch_config.get("cwd", ".")
-        
+
         # Create log file
         log_path = self.log_dir / f"{instance_id}.log"
         log_file = open(log_path, "w")
-        
+
         try:
             # Start process
             process = subprocess.Popen(
@@ -347,38 +351,38 @@ class NodeRegistry:
                 stderr=subprocess.STDOUT,
                 preexec_fn=os.setsid  # Create new process group
             )
-            
+
             # Create instance
             instance = NodeInstance(node_type, instance_id, port, process.pid)
             instance.process = process
             instance.logs_path = str(log_path)
-            
+
             # Track instance
             self.instances[instance_id] = instance
-            
+
             # Start health monitoring
             asyncio.create_task(self._monitor_health(instance_id))
-            
+
             return instance
-            
+
         except Exception as e:
             log_file.close()
             raise ValueError(f"Failed to launch node: {e}")
-    
+
     async def stop_node(self, instance_id: str, timeout: int = 10):
         """Stop a node instance"""
-        
+
         instance = self.instances.get(instance_id)
         if not instance:
             raise ValueError(f"Instance '{instance_id}' not found")
-        
+
         instance.status = NodeState.STOPPING
-        
+
         if instance.process:
             try:
                 # Send SIGTERM
                 os.killpg(os.getpgid(instance.process.pid), signal.SIGTERM)
-                
+
                 # Wait for graceful shutdown
                 try:
                     instance.process.wait(timeout=timeout)
@@ -386,44 +390,44 @@ class NodeRegistry:
                     # Force kill
                     os.killpg(os.getpgid(instance.process.pid), signal.SIGKILL)
                     instance.process.wait(timeout=5)
-                
+
             except ProcessLookupError:
                 pass  # Process already dead
-        
+
         instance.status = NodeState.STOPPED
         del self.instances[instance_id]
-    
+
     async def _monitor_health(self, instance_id: str):
         """Monitor node health"""
-        
+
         instance = self.instances.get(instance_id)
         if not instance:
             return
-        
+
         defn = self.definitions.get(instance.node_type)
         if not defn:
             return
-        
+
         health_config = defn.launch_config.get("health_check", {})
         endpoint = health_config.get("endpoint", "/health")
         timeout = health_config.get("timeout", 30)
         interval = health_config.get("interval", 5)
-        
+
         # Wait for startup
         await asyncio.sleep(5)
-        
+
         import httpx
-        
+
         start_time = asyncio.get_event_loop().time()
-        
+
         while instance_id in self.instances:
             instance = self.instances[instance_id]
-            
+
             try:
                 async with httpx.AsyncClient(timeout=5.0) as client:
                     url = f"http://127.0.0.1:{instance.port}{endpoint}"
                     response = await client.get(url)
-                    
+
                     if response.status_code == 200:
                         if instance.status == NodeState.STARTING:
                             instance.status = NodeState.HEALTHY
@@ -431,7 +435,7 @@ class NodeRegistry:
                             instance.status = NodeState.HEALTHY
                     else:
                         instance.status = NodeState.UNHEALTHY
-                        
+
             except Exception:
                 if instance.status == NodeState.STARTING:
                     # Still starting
@@ -442,31 +446,31 @@ class NodeRegistry:
                         break
                 else:
                     instance.status = NodeState.UNHEALTHY
-            
+
             # Check if process died
             if instance.process and instance.process.poll() is not None:
                 instance.status = NodeState.FAILED
                 if self.auto_restart:
                     await self._restart_node(instance_id)
                 break
-            
+
             await asyncio.sleep(interval)
-    
+
     async def _restart_node(self, instance_id: str):
         """Restart a failed node"""
-        
+
         instance = self.instances.get(instance_id)
         if not instance:
             return
-        
+
         instance.status = NodeState.RESTARTING
-        
+
         # Stop the node
         try:
             await self.stop_node(instance_id)
         except:
             pass
-        
+
         # Relaunch
         try:
             await self.launch_node(
@@ -476,11 +480,11 @@ class NodeRegistry:
             )
         except Exception as e:
             print(f"Failed to restart {instance_id}: {e}")
-    
+
     def list_instances(self) -> List[NodeInstance]:
         """List all running instances"""
         return list(self.instances.values())
-    
+
     def get_instance(self, instance_id: str) -> Optional[NodeInstance]:
         """Get instance by ID"""
         return self.instances.get(instance_id)

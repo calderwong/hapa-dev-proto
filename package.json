@@ -5,16 +5,20 @@
   "license": "MIT",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "concurrently -k \"vite\" \"npm run electron\"",
-    "electron": "wait-on tcp:5173 && tsc -p electron/tsconfig.json && electron .",
+    "dev": "node scripts/dev-electron.mjs",
+    "electron": "node scripts/dev-electron.mjs electron",
     "stress:memory": "cross-env HAPA_STRESS_MEMORY=1 HAPA_STRESS_HEADLESS=1 tsc -p electron/tsconfig.json && electron . --stress-memory --stress-headless",
     "build": "tsc -b && vite build && tsc -p electron/tsconfig.json && electron-builder",
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "test": "node --test \"tests/**/*.test.mjs\"",
+    "atlas": "node scripts/hapa-atlas.mjs",
     "test:openai": "node scripts/test-openai-chat.js",
-    "test:gemini": "node scripts/test-gemini-chat.js"
+    "test:gemini": "node scripts/test-gemini-chat.js",
+    "card-rates:export": "node scripts/export-card-rates-ledger.mjs",
+    "rebuild:native": "electron-builder install-app-deps",
+    "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
     "@astrouxds/astro-web-components": "^7.27.0",
@@ -39,6 +43,7 @@
     "hyperswarm": "^4.15.1",
     "lucide-react": "^0.554.0",
     "mermaid": "^11.12.2",
+    "phaser": "^4.1.0",
     "react": "^19.2.0",
     "react-dnd": "^16.0.1",
     "react-dnd-html5-backend": "^16.0.1",

@@ -16,13 +16,14 @@ Status keys (suggested): `Active`, `Released`, `Blocked`, `Seeking Handoff`.
 ## CASCADE
 
 - Status: Active
-- Updated: 2025-12-25
+- Updated: 2026-01-03
 - Files:
--   - `src/pages/OperatorRealityPanel.tsx`
--   - `src/App.tsx`
--   - `src/components/Layout.tsx`
--   - `src/types.d.ts`
-- Notes: `docs/.mind/Comms/NOTES_2025-12-25_CASCADE.md`
+-   - `electron/hapa-debug-api.ts`
+-   - `docs/reference/HAPA_NODE_API_REFERENCE.md`
+-   - `scripts/hapa-debug-cli.mjs` (new)
+-   - `scripts/test-debug-api-invoke.mjs` (new)
+-   - `docs/reference/HAPA_NODE_INTERFACE_MATRIX.md` (new)
+- Notes: `docs/.mind/Comms/NOTES_2026-01-03_CASCADE.md`
 
 ## BLUE
 

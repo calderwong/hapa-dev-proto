@@ -1,7 +1,7 @@
 // @ts-nocheck
 /**
  * ForgeResults - Displays newly forged cards from Thor's Hamma
- * 
+ *
  * Renders the set card prominently with child cards in a grid,
  * includes staggered reveal animations.
  */
@@ -9,6 +9,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { animate, stagger } from 'animejs';
 import { useNavigate } from 'react-router-dom';
+import { MODE_CONFIG } from '../../gravity/uiModes';
+import { useUiModeStore } from '../../gravity/useUiModeStore';
 
 // Types
 interface ForgedSkill {
@@ -58,16 +60,16 @@ const TIER_CONFIG = [
 ];
 
 // Child card preview component
-const ForgedCardPreview: React.FC<{ 
-  card: ForgedCard; 
+const ForgedCardPreview: React.FC<{
+  card: ForgedCard;
   index: number;
   onSelect: (card: ForgedCard) => void;
 }> = ({ card, index, onSelect }) => {
   const tier = TIER_CONFIG[card.tier] || TIER_CONFIG[0];
   const skillCount = card.skills?.length || 0;
-  
+
   return (
-    <div 
+    <div
       className={`
         forged-card group relative
         bg-gray-900/90 rounded-lg overflow-hidden
@@ -80,7 +82,7 @@ const ForgedCardPreview: React.FC<{
     >
       {/* Thumbnail */}
       <div className="aspect-[3/4] relative overflow-hidden">
-        <img 
+        <img
           src={`file://${card.thumbnail}`}
           alt={card.name}
           className="w-full h-full object-cover"
@@ -96,7 +98,7 @@ const ForgedCardPreview: React.FC<{
           </div>
         )}
       </div>
-      
+
       {/* Card info */}
       <div className="p-3 space-y-1">
         <h4 className="font-bold text-sm text-white truncate group-hover:text-cyan-300 transition-colors">
@@ -116,10 +118,13 @@ const ForgedCardPreview: React.FC<{
 // Main component
 const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) => {
   const navigate = useNavigate();
+  const uiMode = useUiModeStore((s) => s.mode);
+  const uiModeState = MODE_CONFIG[uiMode];
+  const navigationLocked = uiMode === 'forge' && uiModeState.panelLocking === 'full';
   const containerRef = useRef<HTMLDivElement>(null);
   const [selectedCard, setSelectedCard] = useState<ForgedCard | null>(null);
   const [showIframe, setShowIframe] = useState(false);
-  
+
   const { setCard, childCards, stats, sourceUrl } = result;
   const setTier = TIER_CONFIG[setCard.tier] || TIER_CONFIG[0];
 
@@ -194,9 +199,9 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
               </div>
               <span className="text-xs text-cyan-500 font-mono ml-2 truncate max-w-md">{sourceUrl}</span>
             </div>
-            <a 
-              href={sourceUrl} 
-              target="_blank" 
+            <a
+              href={sourceUrl}
+              target="_blank"
               rel="noopener noreferrer"
               className="text-xs text-gray-500 hover:text-cyan-400 transition-colors"
             >
@@ -227,17 +232,17 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
       `}>
         {/* Gradient overlay */}
         <div className="absolute inset-0 bg-gradient-to-r from-cyan-500/5 via-purple-500/5 to-pink-500/5 pointer-events-none" />
-        
+
         <div className="relative p-6 flex gap-6">
           {/* Set thumbnail */}
           <div className="w-32 h-40 rounded-lg overflow-hidden border border-gray-700/50 flex-shrink-0">
-            <img 
+            <img
               src={`file://${setCard.thumbnail}`}
               alt={setCard.name}
               className="w-full h-full object-cover"
             />
           </div>
-          
+
           {/* Set info */}
           <div className="flex-1 space-y-3">
             <div className="flex items-center gap-3">
@@ -252,17 +257,17 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
                 {setTier.label} SET
               </span>
             </div>
-            
+
             <p className="text-gray-300 text-sm leading-relaxed">
               {setCard.lore}
             </p>
-            
+
             {setCard.desires && (
               <p className="text-purple-400/80 text-sm italic">
                 "{setCard.desires}"
               </p>
             )}
-            
+
             <div className="flex items-center gap-4 text-xs text-gray-500 pt-2 border-t border-gray-800">
               <span>{childCards.length} cards</span>
               <span>·</span>
@@ -277,9 +282,9 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
       {/* Child Cards Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
         {childCards.map((card, i) => (
-          <ForgedCardPreview 
-            key={card.cardId} 
-            card={card} 
+          <ForgedCardPreview
+            key={card.cardId}
+            card={card}
             index={i}
             onSelect={setSelectedCard}
           />
@@ -289,15 +294,21 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
       {/* Actions */}
       <div className="flex items-center justify-center gap-4 pt-4">
         <button
-          onClick={() => navigate('/cards')}
+          onClick={() => {
+            if (navigationLocked) return;
+            navigate('/cards');
+          }}
+          disabled={navigationLocked}
           className="
             px-6 py-3 rounded-lg
             bg-gray-800 hover:bg-gray-700
             border border-gray-600 hover:border-gray-500
             text-gray-300 hover:text-white
+            disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-gray-800
             font-mono text-sm uppercase tracking-wider
             transition-all duration-200
           "
+          title={navigationLocked ? 'Navigation locked in forge mode' : 'View in Library'}
         >
           View in Library
         </button>
@@ -318,30 +329,30 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
 
       {/* Selected Card Inspector (simple modal) */}
       {selectedCard && (
-        <div 
+        <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm"
           onClick={() => setSelectedCard(null)}
         >
-          <div 
+          <div
             className="bg-gray-900 rounded-xl border border-cyan-500/40 p-6 max-w-lg w-full mx-4 max-h-[80vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-xl font-bold text-cyan-400">{selectedCard.name}</h3>
-              <button 
+              <button
                 onClick={() => setSelectedCard(null)}
                 className="w-8 h-8 rounded-full bg-gray-800 hover:bg-gray-700 flex items-center justify-center text-gray-400"
               >
                 ✕
               </button>
             </div>
-            
+
             {selectedCard.subtitle && (
               <p className="text-sm text-gray-500 mb-3">{selectedCard.subtitle}</p>
             )}
-            
+
             <p className="text-gray-300 mb-4">{selectedCard.lore}</p>
-            
+
             {/* Skills */}
             {selectedCard.skills && selectedCard.skills.length > 0 && (
               <div className="mb-4">
@@ -363,7 +374,7 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
                 </div>
               </div>
             )}
-            
+
             {/* Desires */}
             {selectedCard.desires && (
               <div className="mb-4">
@@ -371,7 +382,7 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
                 <p className="text-sm text-gray-400 italic">"{selectedCard.desires}"</p>
               </div>
             )}
-            
+
             {/* Truths */}
             {selectedCard.truths && selectedCard.truths.length > 0 && (
               <div className="mb-4">
@@ -386,7 +397,7 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
                 </ul>
               </div>
             )}
-            
+
             {/* How to Use */}
             {selectedCard.howToUse && (
               <div className="mb-4">
@@ -394,7 +405,7 @@ const ForgeResults: React.FC<ForgeResultsProps> = ({ result, onForgeAnother }) =
                 <p className="text-sm text-gray-300">{selectedCard.howToUse}</p>
               </div>
             )}
-            
+
             {/* Synergies */}
             {selectedCard.synergies && selectedCard.synergies.length > 0 && (
               <div>

@@ -1,6 +1,6 @@
 /**
  * VirtualCardGrid - Performance-optimized card grid with progressive loading
- * 
+ *
  * Features:
  * - Virtual scrolling (only renders visible cards + buffer)
  * - Progressive loading with queued animations
@@ -11,6 +11,8 @@
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { useCardLoadQueue, getRevealAnimationClass } from '../../hooks/useCardLoadQueue';
 import type { QueuedCard, CardIndexEntry } from '../../hooks/useCardLoadQueue';
+import { MODE_CONFIG, animationSpeedToMs } from '../../gravity/uiModes';
+import { useUiModeStore } from '../../gravity/useUiModeStore';
 import { DraggableGridCard } from './DraggableGridCard';
 import type { PortalColorMode } from '../../contexts/DragCanvasContext';
 
@@ -33,7 +35,7 @@ interface VirtualCardGridProps {
 
 // Skeleton placeholder component
 const CardSkeleton: React.FC<{ onClick?: () => void }> = ({ onClick }) => (
-  <div 
+  <div
     className="card-skeleton rounded-lg aspect-[3/4] cursor-pointer"
     onClick={onClick}
   >
@@ -55,34 +57,48 @@ const CardWithReveal: React.FC<{
   children: React.ReactNode;
   onPrioritize?: () => void;
   animatedCards: Set<string>;
-}> = ({ queuedCard, card, children, onPrioritize, animatedCards }) => {
+  reduceMotion: boolean;
+  revealDurationScale: number;
+}> = ({ queuedCard, card, children, onPrioritize, animatedCards, reduceMotion, revealDurationScale }) => {
   const { state, tier } = queuedCard;
   const cardId = card?.cardId || queuedCard.cardId || '';
-  
+
   // Check if already animated (persisted in parent's Set)
   const wasAnimated = animatedCards.has(cardId);
-  
+
   // Mark as animated when revealing
   if (state === 'revealing' && cardId && !wasAnimated) {
     animatedCards.add(cardId);
   }
-  
+
   // Show skeleton only if NO data at all
   if (!card && !queuedCard.data) {
     return <CardSkeleton onClick={onPrioritize} />;
   }
-  
+
   // If still waiting to be revealed (queued but not processed yet), show skeleton
   if (state === 'skeleton' && !wasAnimated) {
     return <CardSkeleton onClick={onPrioritize} />;
   }
-  
+
   // Determine animation class - only animate if just revealed, not if already animated
-  const shouldAnimate = state === 'revealing' && !wasAnimated;
+  const shouldAnimate = !reduceMotion && state === 'revealing' && !wasAnimated;
   const animClass = shouldAnimate ? getRevealAnimationClass(tier) : '';
-  
+  const animDurationBaseMs: Record<number, number> = {
+    0: 200,
+    1: 300,
+    2: 350,
+    3: 450,
+    4: 550,
+    5: 700,
+  };
+  const animDurationMs = Math.max(
+    0,
+    Math.round((animDurationBaseMs[tier] ?? 200) * (Number.isFinite(revealDurationScale) ? revealDurationScale : 1)),
+  );
+
   return (
-    <div className={animClass}>
+    <div className={animClass} style={shouldAnimate ? { animationDuration: `${animDurationMs}ms` } : undefined}>
       {children}
     </div>
   );
@@ -104,14 +120,54 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
   isFetchingMore = false,
   hasMore = false,
 }) => {
+  const uiMode = useUiModeStore((s) => s.mode);
+  const uiModeState = MODE_CONFIG[uiMode];
+  const uiAnimMs = animationSpeedToMs(uiModeState.animationSpeed);
+
   const containerRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [containerHeight, setContainerHeight] = useState(800);
   const [containerWidth, setContainerWidth] = useState(0);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const lastMeasuredSizeRef = useRef<{ h: number; w: number }>({ h: 800, w: 0 });
   const requestMoreLockRef = useRef(false);
   const resumeTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    const handleChange = () => setPrefersReducedMotion(mediaQuery.matches);
+    handleChange();
+
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange);
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
+
+    mediaQuery.addListener(handleChange);
+    return () => mediaQuery.removeListener(handleChange);
+  }, []);
+
+  const revealDurationScale = useMemo(() => {
+    if (prefersReducedMotion) return 0;
+    const baselineMs = 280;
+    const raw = uiAnimMs / baselineMs;
+    return Math.max(0.6, Math.min(1.6, raw));
+  }, [prefersReducedMotion, uiAnimMs]);
+
+  const revealDelayMs = useMemo(() => {
+    if (prefersReducedMotion) return 0;
+    const baseDelayMs = 60;
+    return Math.max(0, Math.round(baseDelayMs * revealDurationScale));
+  }, [prefersReducedMotion, revealDurationScale]);
+
+  const cardsIdentity = useMemo(
+    () => cards.map((card) => card.cardId).join('|'),
+    [cards],
+  );
+
   const effectiveColumns = useMemo(() => {
     const minCardWidth = 240;
     const gap = 24;
@@ -120,10 +176,10 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
     const next = Math.floor((width + gap) / (minCardWidth + gap));
     return Math.max(1, next);
   }, [columns, containerWidth]);
-  
+
   // Track which cards have been animated (persists across virtual scroll re-renders)
   const animatedCardsRef = useRef<Set<string>>(new Set());
-  
+
   // Progressive loading queue
   const {
     cards: queuedCards,
@@ -136,15 +192,16 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
     resumeReveals,
     prioritizeCard,
   } = useCardLoadQueue({
-    revealDelay: 60,
+    revealDelay: revealDelayMs,
+    revealDurationScale,
     bufferSize: effectiveColumns * bufferRows,
   });
-  
+
   // Calculate row height and total height
   const rowHeight = cardHeight + 16; // card height + gap (tightened)
   const totalRows = Math.ceil(cards.length / effectiveColumns);
   const totalHeight = totalRows * rowHeight;
-  
+
   // Calculate visible range
   const visibleRange = useMemo(() => {
     const bufferPx = Math.max(0, bufferScreens) * containerHeight;
@@ -157,36 +214,38 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
 
     const startRow = Math.max(0, Math.floor(startPx / rowHeight) - buffer);
     const endRow = Math.min(totalRows, Math.ceil(endPx / rowHeight) + buffer);
-    
+
     return {
       startIndex: startRow * effectiveColumns,
       endIndex: Math.min(cards.length, endRow * effectiveColumns),
       offsetY: startRow * rowHeight,
     };
   }, [scrollTop, containerHeight, rowHeight, bufferRows, bufferScreens, totalRows, cards.length, effectiveColumns]);
-  
-  // Load cards ONCE when cards first arrive (not on every change)
-  const lastLoadedLengthRef = useRef(0);
-  useEffect(() => {
-    if (cards.length <= 0) return;
-    if (cards.length === lastLoadedLengthRef.current) return;
 
-    // When the parent increments the list over time (paged loads), re-sync the queue.
-    // This intentionally rehydrates the queue so newly appended cards can reveal.
-    lastLoadedLengthRef.current = cards.length;
+  // Load/reload queue when the actual page/list identity changes.
+  const lastLoadedIdentityRef = useRef('');
+  useEffect(() => {
+    if (cards.length <= 0) {
+      lastLoadedIdentityRef.current = '';
+      loadCards([]);
+      return;
+    }
+    if (cardsIdentity === lastLoadedIdentityRef.current) return;
+
+    lastLoadedIdentityRef.current = cardsIdentity;
     loadCards(cards);
-  }, [cards.length, loadCards]); // Only depend on length, not cards array reference
-  
+  }, [cards, cardsIdentity, loadCards]);
+
   // Update visible range when scroll changes
   useEffect(() => {
     setVisibleRange(visibleRange.startIndex, visibleRange.endIndex);
   }, [visibleRange, setVisibleRange]);
-  
+
   // Handle scroll
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const target = e.currentTarget;
     setScrollTop(target.scrollTop);
-    
+
     // Pause reveals during scroll, resume after
     pauseReveals();
 
@@ -240,13 +299,13 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
       requestMoreLockRef.current = false;
     }
   }, [cards.length, containerHeight, hasMore, isFetchingMore, onRequestMore, scrollTop, totalHeight]);
-  
+
   // Measure container on mount/resize
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
     lastMeasuredSizeRef.current = { h: container.clientHeight, w: container.clientWidth };
-    
+
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const nextH = Math.round(entry.contentRect.height);
@@ -266,11 +325,11 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
         }
       }
     });
-    
+
     observer.observe(container);
     setContainerHeight(container.clientHeight);
     setContainerWidth(container.clientWidth);
-    
+
     return () => observer.disconnect();
   }, []);
 
@@ -307,22 +366,29 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
       setScrollTop(next);
     }
   }, [containerHeight, scrollTop, totalHeight]);
-  
+
   // Get visible cards to render
   const visibleCards = useMemo(() => {
     const visible: Array<{ card: CardIndexEntry; queued: QueuedCard; index: number }> = [];
-    
+
     for (let i = visibleRange.startIndex; i < visibleRange.endIndex; i++) {
       const card = cards[i];
-      const queued = queuedCards[i];
+      const queued = queuedCards[i] || (card
+        ? {
+          cardId: card.cardId,
+          state: 'ready' as const,
+          data: card,
+          tier: card.tier || 0,
+        }
+        : null);
       if (card && queued) {
         visible.push({ card, queued, index: i });
       }
     }
-    
+
     return visible;
   }, [visibleRange, cards, queuedCards]);
-  
+
   return (
     <div className={`relative flex flex-col min-h-0 ${className}`}>
       {/* Loading progress indicator */}
@@ -334,7 +400,7 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
           </span>
         </div>
       )}
-      
+
       {/* Scrollable container */}
       <div
         ref={containerRef}
@@ -365,9 +431,11 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
                 <CardWithReveal
                   key={card.cardId}
                   queuedCard={queued}
-                  card={queued.data}
+                  card={queued.data || card}
                   onPrioritize={() => prioritizeCard(card.cardId)}
                   animatedCards={animatedCardsRef.current}
+                  reduceMotion={prefersReducedMotion}
+                  revealDurationScale={revealDurationScale}
                 >
                   <DraggableGridCard
                     card={card}
@@ -377,8 +445,8 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
                     onDragStart={(e) => onCardDragStart?.(e, card)}
                     portalColorMode={getPortalColorMode?.(card)}
                     className={`
-                      group relative bg-gray-900/40 border-2 rounded-lg 
-                      cursor-grab active:cursor-grabbing 
+                      group relative bg-gray-900/40 border-2 rounded-lg
+                      cursor-grab active:cursor-grabbing
                       hover:scale-[1.02] hover:-translate-y-1 transition-all duration-200
                       flex flex-col overflow-hidden
                       ${selectedCardId === card.cardId ? 'card-selected' : ''}

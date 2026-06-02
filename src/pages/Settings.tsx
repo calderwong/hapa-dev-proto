@@ -20,6 +20,8 @@ const ensureWormholeDefaults = (prev: WormholeSettings): WormholeSettings => ({
 const Settings: React.FC = () => {
     const [geminiKey, setGeminiKey] = useState('');
     const [openaiKey, setOpenaiKey] = useState('');
+    const [xaiKey, setXaiKey] = useState('');
+    const [openrouterKey, setOpenrouterKey] = useState('');
     const [aimlapiKey, setAimlapiKey] = useState('');
     const [firebaseConfig, setFirebaseConfig] = useState('');
     const [revidKey, setRevidKey] = useState('');
@@ -87,6 +89,8 @@ USER REQUEST: {{USER_PROMPT}}`;
                 const settings = await window.electronAPI.getSettings();
                 setGeminiKey(settings.geminiKey);
                 setOpenaiKey(settings.openaiKey || '');
+                setXaiKey(settings.xaiKey || '');
+                setOpenrouterKey(settings.openrouterKey || '');
                 setAimlapiKey(settings.aimlapiKey || '');
                 setFirebaseConfig(settings.firebaseConfig);
                 setRevidKey(settings.revidKey || '');
@@ -136,6 +140,8 @@ USER REQUEST: {{USER_PROMPT}}`;
                 ...(loadedSettings || {}),
                 geminiKey,
                 openaiKey,
+                xaiKey,
+                openrouterKey,
                 aimlapiKey,
                 firebaseConfig,
                 revidKey,
@@ -195,6 +201,8 @@ USER REQUEST: {{USER_PROMPT}}`;
             await window.electronAPI.saveSettings({
                 geminiKey,
                 openaiKey,
+                xaiKey,
+                openrouterKey,
                 aimlapiKey,
                 firebaseConfig,
                 revidKey,
@@ -387,6 +395,48 @@ USER REQUEST: {{USER_PROMPT}}`;
                                     onChange={(e) => setOpenaiKey(e.target.value)}
                                     className="w-full rounded-lg px-4 py-2.5 input-base font-mono text-sm"
                                     placeholder="Enter OpenAI API Key"
+                                />
+                            </div>
+                        </div>
+
+                        {/* xAI */}
+                        <div className="glass-panel p-6 rounded-xl relative overflow-hidden group">
+                            <div className="absolute top-0 left-0 w-1 h-full bg-sky-500 opacity-60 group-hover:opacity-100 transition-opacity"></div>
+                            <div className="flex items-center justify-between mb-4">
+                                <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                                    xAI
+                                </h4>
+                                <rux-icon icon="assistant" size="small" className="text-sky-400 opacity-50"></rux-icon>
+                            </div>
+                            <div className="space-y-1">
+                                <label className="section-label">API Key</label>
+                                <input
+                                    type="password"
+                                    value={xaiKey}
+                                    onChange={(e) => setXaiKey(e.target.value)}
+                                    className="w-full rounded-lg px-4 py-2.5 input-base font-mono text-sm"
+                                    placeholder="Enter xAI API Key"
+                                />
+                            </div>
+                        </div>
+
+                        {/* OpenRouter */}
+                        <div className="glass-panel p-6 rounded-xl relative overflow-hidden group">
+                            <div className="absolute top-0 left-0 w-1 h-full bg-cyan-500 opacity-60 group-hover:opacity-100 transition-opacity"></div>
+                            <div className="flex items-center justify-between mb-4">
+                                <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                                    OpenRouter
+                                </h4>
+                                <rux-icon icon="device-hub" size="small" className="text-cyan-400 opacity-50"></rux-icon>
+                            </div>
+                            <div className="space-y-1">
+                                <label className="section-label">API Key</label>
+                                <input
+                                    type="password"
+                                    value={openrouterKey}
+                                    onChange={(e) => setOpenrouterKey(e.target.value)}
+                                    className="w-full rounded-lg px-4 py-2.5 input-base font-mono text-sm"
+                                    placeholder="Enter OpenRouter API Key"
                                 />
                             </div>
                         </div>

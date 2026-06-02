@@ -23,9 +23,9 @@ export const DEFAULT_AIMLAPI_SETTINGS: AimlApiSettings = {
  */
 export const AIMLAPI_MODEL_MAP: Record<string, string> = {
   // LLM Models
-  'smart-llm': 'google/gemini-3-pro-preview',    // Gemini 3 Pro via AIMLAPI
-  'fast-llm': 'google/gemini-2.5-flash',         // Gemini 2.5 Flash via AIMLAPI
-  
+  'smart-llm': 'openai/gpt-4o',                  // OpenAI smart lane via AIMLAPI
+  'fast-llm': 'openai/gpt-4o-mini',              // OpenAI fast lane via AIMLAPI
+
   // Fallbacks / Alternatives
   'gpt-4o': 'openai/gpt-4o',
   'claude-sonnet': 'anthropic/claude-sonnet-4',
@@ -227,13 +227,13 @@ export class AimlApiClient {
 
     const data = await response.json();
     console.log(`[AIMLAPI] Video generation response:`, JSON.stringify(data, null, 2));
-    
+
     if (!data.id) {
       throw new Error(`AIMLAPI Video generation failed - no ID returned: ${JSON.stringify(data)}`);
     }
-    
+
     console.log(`[AIMLAPI] Video generation started, ID: ${data.id}`);
-    
+
     return {
       generationId: data.id,
       raw: data,

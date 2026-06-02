@@ -19,6 +19,63 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
+[data-ui-mode] {
+  --hapa-panel-opacity: 1;
+  --hapa-bg-blur-px: 0;
+  --hapa-anim-ms: 280ms;
+}
+
+[data-ui-mode] .backdrop-blur,
+[data-ui-mode] .backdrop-blur-sm,
+[data-ui-mode] .backdrop-blur-md,
+[data-ui-mode] .backdrop-blur-lg,
+[data-ui-mode] .backdrop-blur-xl,
+[data-ui-mode] .backdrop-blur-2xl,
+[data-ui-mode] .backdrop-blur-3xl {
+  --tw-backdrop-blur: blur(calc(var(--hapa-bg-blur-px) * 1px)) !important;
+  transition-property: backdrop-filter, -webkit-backdrop-filter;
+  transition-duration: var(--hapa-anim-ms);
+  transition-timing-function: ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-ui-mode] {
+    --hapa-bg-blur-px: 0 !important;
+    --hapa-anim-ms: 0ms !important;
+  }
+
+  [data-ui-mode] .backdrop-blur,
+  [data-ui-mode] .backdrop-blur-sm,
+  [data-ui-mode] .backdrop-blur-md,
+  [data-ui-mode] .backdrop-blur-lg,
+  [data-ui-mode] .backdrop-blur-xl,
+  [data-ui-mode] .backdrop-blur-2xl,
+  [data-ui-mode] .backdrop-blur-3xl {
+    transition-duration: 0ms !important;
+  }
+
+  [data-ui-mode] .transition-opacity {
+    transition-duration: 0ms !important;
+  }
+
+  [data-ui-mode] .reveal-fade,
+  [data-ui-mode] .reveal-slide-up,
+  [data-ui-mode] .reveal-scale-pop,
+  [data-ui-mode] .reveal-glitch,
+  [data-ui-mode] .reveal-golden-burst,
+  [data-ui-mode] .reveal-rainbow-spiral {
+    animation: none !important;
+  }
+
+  [data-ui-mode] .rarity-uncommon:hover,
+  [data-ui-mode] .rarity-rare:hover,
+  [data-ui-mode] .rarity-epic:hover,
+  [data-ui-mode] .rarity-legendary:hover,
+  [data-ui-mode] .rarity-mythic:hover {
+    animation: none !important;
+  }
+}
+
 a {
   font-weight: 500;
   color: #646cff;
@@ -107,10 +164,10 @@ button:focus-visible {
 
 /* Transparency Checkerboard Pattern */
 .checkerboard-bg {
-  background-image: 
-    linear-gradient(45deg, #444 25%, transparent 25%), 
-    linear-gradient(-45deg, #444 25%, transparent 25%), 
-    linear-gradient(45deg, transparent 75%, #444 75%), 
+  background-image:
+    linear-gradient(45deg, #444 25%, transparent 25%),
+    linear-gradient(-45deg, #444 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #444 75%),
     linear-gradient(-45deg, transparent 75%, #444 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
@@ -129,10 +186,10 @@ button:focus-visible {
 
 /* Epic - Subtle pulse */
 @keyframes epic-pulse {
-  0%, 100% { 
+  0%, 100% {
     box-shadow: 0 0 16px rgba(168, 85, 247, 0.5);
   }
-  50% { 
+  50% {
     box-shadow: 0 0 24px rgba(168, 85, 247, 0.7);
   }
 }
@@ -143,11 +200,11 @@ button:focus-visible {
 
 /* Legendary - Shimmer effect */
 @keyframes legendary-shimmer {
-  0%, 100% { 
+  0%, 100% {
     box-shadow: 0 0 20px rgba(249, 115, 22, 0.6);
     filter: brightness(1);
   }
-  50% { 
+  50% {
     box-shadow: 0 0 28px rgba(249, 115, 22, 0.8);
     filter: brightness(1.05);
   }
@@ -159,20 +216,20 @@ button:focus-visible {
 
 /* Mythic - Breathing glow with gradient shift */
 @keyframes mythic-breathe {
-  0%, 100% { 
-    box-shadow: 
+  0%, 100% {
+    box-shadow:
       0 0 24px rgba(244, 63, 94, 0.6),
       0 0 48px rgba(245, 158, 11, 0.3);
     filter: brightness(1) saturate(1);
   }
   33% {
-    box-shadow: 
+    box-shadow:
       0 0 32px rgba(245, 158, 11, 0.7),
       0 0 56px rgba(244, 63, 94, 0.4);
     filter: brightness(1.05) saturate(1.1);
   }
   66% {
-    box-shadow: 
+    box-shadow:
       0 0 28px rgba(244, 63, 94, 0.7),
       0 0 52px rgba(168, 85, 247, 0.3);
     filter: brightness(1.02) saturate(1.05);
@@ -234,7 +291,7 @@ button:focus-visible {
   font-weight: 500;
   letter-spacing: 0.02em;
   white-space: nowrap;
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.4),
     0 0 0 1px rgba(77, 172, 255, 0.1),
     inset 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -276,35 +333,35 @@ button:focus-visible {
 
 [data-tooltip-tier="uncommon"]::after {
   border-color: rgba(16, 185, 129, 0.4);
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.4),
     0 0 12px rgba(16, 185, 129, 0.15);
 }
 
 [data-tooltip-tier="rare"]::after {
   border-color: rgba(59, 130, 246, 0.4);
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.4),
     0 0 12px rgba(59, 130, 246, 0.15);
 }
 
 [data-tooltip-tier="epic"]::after {
   border-color: rgba(168, 85, 247, 0.4);
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.4),
     0 0 12px rgba(168, 85, 247, 0.2);
 }
 
 [data-tooltip-tier="legendary"]::after {
   border-color: rgba(249, 115, 22, 0.4);
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.4),
     0 0 16px rgba(249, 115, 22, 0.25);
 }
 
 [data-tooltip-tier="mythic"]::after {
   border-image: linear-gradient(135deg, rgba(244, 63, 94, 0.6), rgba(245, 158, 11, 0.6)) 1;
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.4),
     0 0 20px rgba(244, 63, 94, 0.2),
     0 0 30px rgba(245, 158, 11, 0.15);
@@ -432,13 +489,13 @@ button:focus-visible {
 /* Neon glow for images that have loop videos */
 @keyframes loop-video-glow {
   0%, 100% {
-    box-shadow: 
+    box-shadow:
       0 0 8px rgba(168, 85, 247, 0.6),
       0 0 16px rgba(168, 85, 247, 0.4),
       inset 0 0 4px rgba(168, 85, 247, 0.2);
   }
   50% {
-    box-shadow: 
+    box-shadow:
       0 0 12px rgba(192, 38, 211, 0.8),
       0 0 24px rgba(192, 38, 211, 0.5),
       inset 0 0 6px rgba(192, 38, 211, 0.3);
@@ -747,7 +804,7 @@ button:focus-visible {
   cursor: grabbing !important;
   z-index: 1000 !important;
   transition: box-shadow 0.2s ease;
-  box-shadow: 
+  box-shadow:
     0 20px 60px rgba(0, 0, 0, 0.5),
     0 0 20px rgba(34, 211, 238, 0.2);
 }
@@ -794,14 +851,14 @@ button:focus-visible {
 
 /* Soft glow effect for tactile feel */
 .hand-card-glow {
-  box-shadow: 
+  box-shadow:
     0 2px 8px rgba(0, 0, 0, 0.3),
     0 0 0 1px rgba(255, 255, 255, 0.05),
     inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 .hand-card-glow:hover {
-  box-shadow: 
+  box-shadow:
     0 8px 24px rgba(0, 0, 0, 0.4),
     0 0 20px var(--glow-color, rgba(34, 211, 238, 0.3)),
     0 0 0 1px rgba(255, 255, 255, 0.1),
@@ -853,29 +910,29 @@ button:focus-visible {
 }
 
 @keyframes rarity-pulse {
-  0%, 100% { 
+  0%, 100% {
     box-shadow: 0 0 8px var(--rarity-color);
     filter: brightness(1);
   }
-  50% { 
+  50% {
     box-shadow: 0 0 20px var(--rarity-color), 0 0 30px var(--rarity-color);
     filter: brightness(1.05);
   }
 }
 
 @keyframes rarity-legendary {
-  0%, 100% { 
+  0%, 100% {
     box-shadow: 0 0 15px rgba(251, 191, 36, 0.6), 0 0 30px rgba(251, 191, 36, 0.3);
     filter: brightness(1);
   }
-  50% { 
+  50% {
     box-shadow: 0 0 25px rgba(251, 191, 36, 0.8), 0 0 50px rgba(251, 191, 36, 0.4);
     filter: brightness(1.1) saturate(1.2);
   }
 }
 
 @keyframes rarity-mythic {
-  0% { 
+  0% {
     box-shadow: 0 0 20px rgba(236, 72, 153, 0.8), 0 0 40px rgba(168, 85, 247, 0.4);
     filter: hue-rotate(0deg);
   }
@@ -887,7 +944,7 @@ button:focus-visible {
     box-shadow: 0 0 20px rgba(59, 130, 246, 0.8), 0 0 40px rgba(34, 211, 238, 0.4);
     filter: hue-rotate(60deg);
   }
-  100% { 
+  100% {
     box-shadow: 0 0 20px rgba(236, 72, 153, 0.8), 0 0 40px rgba(168, 85, 247, 0.4);
     filter: hue-rotate(0deg);
   }
@@ -900,7 +957,7 @@ button:focus-visible {
 .card-dragging {
   opacity: 0.8;
   transform: rotate(-3deg) scale(1.05);
-  box-shadow: 
+  box-shadow:
     0 20px 50px rgba(0, 0, 0, 0.5),
     0 0 30px rgba(34, 211, 238, 0.4);
   z-index: 1000;
@@ -932,12 +989,12 @@ button:focus-visible {
 
 @keyframes selected-pulse {
   0%, 100% {
-    box-shadow: 
+    box-shadow:
       0 0 0 2px rgba(34, 211, 238, 0.8),
       0 0 20px rgba(34, 211, 238, 0.4);
   }
   50% {
-    box-shadow: 
+    box-shadow:
       0 0 0 4px rgba(34, 211, 238, 0.6),
       0 0 30px rgba(34, 211, 238, 0.6);
   }
@@ -949,21 +1006,21 @@ button:focus-visible {
 
 .neon-text-cyan {
   color: #22d3ee;
-  text-shadow: 
+  text-shadow:
     0 0 5px rgba(34, 211, 238, 0.5),
     0 0 10px rgba(34, 211, 238, 0.3);
 }
 
 .neon-text-gold {
   color: #fbbf24;
-  text-shadow: 
+  text-shadow:
     0 0 5px rgba(251, 191, 36, 0.5),
     0 0 10px rgba(251, 191, 36, 0.3);
 }
 
 .neon-text-purple {
   color: #a855f7;
-  text-shadow: 
+  text-shadow:
     0 0 5px rgba(168, 85, 247, 0.5),
     0 0 10px rgba(168, 85, 247, 0.3);
 }
@@ -997,11 +1054,11 @@ button:focus-visible {
 }
 
 @keyframes state-pulse-intense {
-  0% { 
+  0% {
     box-shadow: 0 0 10px var(--glow-color);
     border-color: var(--glow-color);
   }
-  100% { 
+  100% {
     box-shadow: 0 0 25px var(--glow-color), 0 0 40px var(--glow-color);
     border-color: var(--glow-color);
     filter: brightness(1.1);
@@ -1009,21 +1066,21 @@ button:focus-visible {
 }
 
 @keyframes state-shimmer {
-  0%, 100% { 
+  0%, 100% {
     filter: brightness(1) saturate(1);
     box-shadow: 0 0 15px var(--glow-color);
   }
-  50% { 
+  50% {
     filter: brightness(1.1) saturate(1.2);
     box-shadow: 0 0 20px var(--glow-color), 0 0 30px var(--glow-color);
   }
 }
 
 @keyframes state-scan {
-  0% { 
+  0% {
     background: linear-gradient(180deg, transparent 0%, var(--glow-color) 0%, transparent 0%);
   }
-  100% { 
+  100% {
     background: linear-gradient(180deg, transparent 100%, var(--glow-color) 100%, transparent 100%);
   }
 }
@@ -1037,7 +1094,7 @@ button:focus-visible {
 }
 
 @keyframes reveal-flash {
-  0% { 
+  0% {
     opacity: 0;
     transform: scale(0.8);
   }
@@ -1045,7 +1102,7 @@ button:focus-visible {
     opacity: 1;
     background: radial-gradient(circle, rgba(255,255,255,0.8) 0%, transparent 70%);
   }
-  100% { 
+  100% {
     opacity: 0;
     transform: scale(1.5);
   }
@@ -1056,14 +1113,14 @@ button:focus-visible {
 }
 
 @keyframes reveal-bounce {
-  0% { 
+  0% {
     opacity: 0;
     transform: scale(0.3) rotate(10deg);
   }
   60% {
     transform: scale(1.1) rotate(-3deg);
   }
-  100% { 
+  100% {
     opacity: 1;
     transform: scale(1) rotate(0deg);
   }
@@ -1108,7 +1165,7 @@ button:focus-visible {
    ============================================ */
 
 .tooltip-glow {
-  box-shadow: 
+  box-shadow:
     0 4px 20px rgba(0, 0, 0, 0.5),
     0 0 10px rgba(34, 211, 238, 0.2);
   border: 1px solid rgba(34, 211, 238, 0.3);
@@ -1135,12 +1192,12 @@ button:focus-visible {
 }
 
 @keyframes reveal-slide-up-anim {
-  0% { 
-    opacity: 0; 
+  0% {
+    opacity: 0;
     transform: translateY(20px);
   }
-  100% { 
-    opacity: 1; 
+  100% {
+    opacity: 1;
     transform: translateY(0);
   }
 }
@@ -1151,16 +1208,16 @@ button:focus-visible {
 }
 
 @keyframes reveal-scale-pop-anim {
-  0% { 
-    opacity: 0; 
+  0% {
+    opacity: 0;
     transform: scale(0.5);
   }
   70% {
     opacity: 1;
     transform: scale(1.05);
   }
-  100% { 
-    opacity: 1; 
+  100% {
+    opacity: 1;
     transform: scale(1);
   }
 }
@@ -1171,7 +1228,7 @@ button:focus-visible {
 }
 
 @keyframes reveal-glitch-anim {
-  0% { 
+  0% {
     opacity: 0;
     transform: scale(0.9) translateX(-5px);
     filter: blur(4px) hue-rotate(90deg);
@@ -1191,7 +1248,7 @@ button:focus-visible {
     transform: scale(1.01) translateX(1px);
     filter: blur(0) hue-rotate(0deg);
   }
-  100% { 
+  100% {
     opacity: 1;
     transform: scale(1) translateX(0);
     filter: none;
@@ -1204,7 +1261,7 @@ button:focus-visible {
 }
 
 @keyframes reveal-golden-burst-anim {
-  0% { 
+  0% {
     opacity: 0;
     transform: scale(0.3) rotate(-10deg);
     box-shadow: 0 0 0 rgba(251, 191, 36, 0);
@@ -1221,7 +1278,7 @@ button:focus-visible {
     box-shadow: 0 0 30px rgba(251, 191, 36, 0.5);
     filter: brightness(1.1) saturate(1.1);
   }
-  100% { 
+  100% {
     opacity: 1;
     transform: scale(1) rotate(0deg);
     box-shadow: 0 0 15px rgba(251, 191, 36, 0.3);
@@ -1235,11 +1292,11 @@ button:focus-visible {
 }
 
 @keyframes reveal-rainbow-spiral-anim {
-  0% { 
+  0% {
     opacity: 0;
     transform: scale(0.1) rotate(-180deg);
     filter: hue-rotate(0deg) brightness(3);
-    box-shadow: 
+    box-shadow:
       0 0 30px rgba(236, 72, 153, 0.8),
       0 0 60px rgba(168, 85, 247, 0.6);
   }
@@ -1247,7 +1304,7 @@ button:focus-visible {
     opacity: 0.8;
     transform: scale(1.3) rotate(-60deg);
     filter: hue-rotate(120deg) brightness(1.8);
-    box-shadow: 
+    box-shadow:
       0 0 50px rgba(59, 130, 246, 0.8),
       0 0 80px rgba(34, 211, 238, 0.6);
   }
@@ -1255,7 +1312,7 @@ button:focus-visible {
     opacity: 1;
     transform: scale(0.9) rotate(15deg);
     filter: hue-rotate(240deg) brightness(1.3);
-    box-shadow: 
+    box-shadow:
       0 0 40px rgba(34, 197, 94, 0.8),
       0 0 70px rgba(251, 191, 36, 0.6);
   }
@@ -1263,11 +1320,11 @@ button:focus-visible {
     transform: scale(1.05) rotate(-5deg);
     filter: hue-rotate(300deg) brightness(1.1);
   }
-  100% { 
+  100% {
     opacity: 1;
     transform: scale(1) rotate(0deg);
     filter: hue-rotate(360deg) brightness(1);
-    box-shadow: 
+    box-shadow:
       0 0 20px rgba(168, 85, 247, 0.4),
       0 0 40px rgba(236, 72, 153, 0.2);
   }
@@ -1300,7 +1357,7 @@ button:focus-visible {
 .card-dragging-active {
   opacity: 0.95 !important;
   transform: rotate(-5deg) scale(1.1) !important;
-  box-shadow: 
+  box-shadow:
     0 25px 60px rgba(0, 0, 0, 0.5),
     0 0 40px rgba(34, 211, 238, 0.4),
     0 0 0 2px rgba(34, 211, 238, 0.6) !important;
@@ -1310,7 +1367,7 @@ button:focus-visible {
 
 /* Card pickup animation */
 @keyframes card-pickup {
-  0% { 
+  0% {
     transform: scale(1) rotate(0deg);
   }
   50% {
@@ -1327,7 +1384,7 @@ button:focus-visible {
 
 /* Card drop into hand - celebratory bounce */
 @keyframes card-drop-hand {
-  0% { 
+  0% {
     transform: scale(0.3) rotate(15deg);
     opacity: 0;
   }
@@ -1338,7 +1395,7 @@ button:focus-visible {
   70% {
     transform: scale(0.9) rotate(2deg);
   }
-  100% { 
+  100% {
     transform: scale(1) rotate(0deg);
     opacity: 1;
   }
@@ -1363,7 +1420,7 @@ button:focus-visible {
 .flying-card-clone {
   pointer-events: none;
   z-index: 10000;
-  box-shadow: 
+  box-shadow:
     0 15px 40px rgba(0, 0, 0, 0.4),
     0 0 30px rgba(34, 211, 238, 0.5);
   border: 2px solid rgba(34, 211, 238, 0.8);

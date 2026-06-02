@@ -17,6 +17,9 @@ export interface CardIndexEntry {
   thumbnail?: string;
   mediaKind?: 'image' | 'video' | 'audio' | 'message' | 'pet';
   mediaLocalPath?: string;
+  representativeThumbnail?: string;
+  representativeMediaLocalPath?: string;
+  representativeMediaKind?: 'image' | 'video' | 'audio';
   mediaRemoteUrl?: string;
   mediaMimeType?: string;
   subType?: string;
@@ -41,6 +44,8 @@ export interface CardIndexEntry {
   skills?: Array<{ id: string; name: string; type: string; description: string; icon?: string }>;
 
   description?: string;
+  rates?: any[];
+  rateSummary?: any;
 
   [key: string]: any;
 }

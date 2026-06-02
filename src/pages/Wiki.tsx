@@ -112,6 +112,23 @@ const Wiki: React.FC = () => {
         );
     }, [selectedTerm, termGroups]);
 
+    const archiveStats = useMemo(() => {
+        const sourceCards = new Set<string>();
+        const kinds = new Set<string>();
+        for (const entry of entries) {
+            if (entry.sourceCardId) sourceCards.add(entry.sourceCardId);
+            if (entry.kind) kinds.add(entry.kind);
+        }
+        const definedTerms = Object.values(termMeta).filter((meta) => (meta.definition || '').trim()).length;
+        return {
+            entries: entries.length,
+            terms: termGroups.length,
+            sources: sourceCards.size,
+            kinds: kinds.size,
+            definitions: definedTerms,
+        };
+    }, [entries, termGroups.length, termMeta]);
+
     useEffect(() => {
         if (!selectedGroup) {
             setDefinitionDraft('');
@@ -214,272 +231,435 @@ const Wiki: React.FC = () => {
     return (
         <PageContainer>
             <style>{`
+                .wiki-astro {
+                    min-height: calc(100vh - 7rem);
+                    background:
+                        linear-gradient(90deg, rgba(34, 211, 238, 0.035) 1px, transparent 1px),
+                        linear-gradient(180deg, rgba(148, 163, 184, 0.035) 1px, transparent 1px),
+                        linear-gradient(135deg, rgba(3, 7, 18, 0.98), rgba(8, 13, 30, 0.95) 45%, rgba(4, 8, 17, 0.98));
+                    background-size: 44px 44px, 44px 44px, auto;
+                    border: 1px solid rgba(34, 211, 238, 0.16);
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 22px 80px rgba(0, 0, 0, 0.42);
+                }
+                .wiki-astro::before {
+                    content: "";
+                    position: absolute;
+                    inset: 0;
+                    pointer-events: none;
+                    background:
+                        linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.07), transparent),
+                        repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0, rgba(255, 255, 255, 0.035) 1px, transparent 1px, transparent 4px);
+                    mix-blend-mode: screen;
+                    opacity: 0.35;
+                    animation: wiki-scan 7s linear infinite;
+                }
+                .wiki-astro::after {
+                    content: "";
+                    position: absolute;
+                    left: 0;
+                    right: 0;
+                    top: 0;
+                    height: 1px;
+                    pointer-events: none;
+                    background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.9), rgba(217, 70, 239, 0.76), rgba(251, 146, 60, 0.55), transparent);
+                    box-shadow: 0 0 22px rgba(34, 211, 238, 0.45);
+                }
+                @keyframes wiki-scan {
+                    0% { background-position: -50% 0, 0 0; }
+                    100% { background-position: 150% 0, 0 18px; }
+                }
+                @keyframes wiki-fade-up {
+                    from { opacity: 0; transform: translateY(10px); }
+                    to { opacity: 1; transform: translateY(0); }
+                }
+                @keyframes wiki-live-pulse {
+                    0%, 100% { opacity: 0.72; box-shadow: 0 0 8px rgba(34, 211, 238, 0.35); }
+                    50% { opacity: 1; box-shadow: 0 0 18px rgba(34, 211, 238, 0.68); }
+                }
+                .wiki-glass {
+                    background: linear-gradient(180deg, rgba(15, 23, 42, 0.76), rgba(2, 6, 23, 0.62));
+                    backdrop-filter: blur(16px);
+                    border: 1px solid rgba(148, 163, 184, 0.14);
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 16px 48px rgba(0, 0, 0, 0.32);
+                }
+                .wiki-terminal-label {
+                    color: rgba(125, 211, 252, 0.92);
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+                    font-size: 0.68rem;
+                    letter-spacing: 0.16em;
+                    text-transform: uppercase;
+                }
+                .wiki-stat {
+                    background: rgba(15, 23, 42, 0.7);
+                    border: 1px solid rgba(34, 211, 238, 0.15);
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+                }
+                .wiki-stat strong {
+                    color: #e0faff;
+                    text-shadow: 0 0 14px rgba(34, 211, 238, 0.34);
+                }
                 .wiki-grid {
                     display: grid;
-                    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-                    gap: 1rem;
+                    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+                    gap: 0.85rem;
                 }
-                .glass-panel {
-                    background: rgba(17, 24, 39, 0.7);
-                    backdrop-filter: blur(12px);
-                    border: 1px solid rgba(255, 255, 255, 0.08);
+                .wiki-card {
+                    position: relative;
+                    animation: wiki-fade-up 280ms ease both;
+                    background: linear-gradient(135deg, rgba(15, 23, 42, 0.78), rgba(8, 13, 28, 0.92));
+                    border: 1px solid rgba(71, 85, 105, 0.48);
+                    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 12px 28px rgba(0, 0, 0, 0.26);
                 }
-                .wiki-card-hover:hover {
-                    border-color: rgba(52, 211, 153, 0.5);
-                    box-shadow: 0 0 20px rgba(52, 211, 153, 0.1);
+                .wiki-card::after {
+                    content: "";
+                    position: absolute;
+                    inset: 0;
+                    pointer-events: none;
+                    border-radius: 0.75rem;
+                    background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.1), transparent);
+                    opacity: 0;
+                    transform: translateX(-35%);
+                    transition: opacity 180ms ease, transform 260ms ease;
+                }
+                .wiki-card:hover,
+                .wiki-card:focus-visible {
+                    border-color: rgba(34, 211, 238, 0.54);
+                    box-shadow: 0 0 24px rgba(34, 211, 238, 0.16), 0 14px 34px rgba(0, 0, 0, 0.34);
                     transform: translateY(-2px);
+                    outline: none;
+                }
+                .wiki-card:hover::after,
+                .wiki-card:focus-visible::after {
+                    opacity: 1;
+                    transform: translateX(35%);
+                }
+                .wiki-card.is-selected {
+                    border-color: rgba(34, 211, 238, 0.72);
+                    box-shadow: 0 0 28px rgba(34, 211, 238, 0.26), inset 4px 0 0 rgba(34, 211, 238, 0.95);
+                    background: linear-gradient(135deg, rgba(8, 47, 73, 0.48), rgba(12, 18, 38, 0.96));
+                }
+                .wiki-kind {
+                    background: rgba(251, 146, 60, 0.12);
+                    border: 1px solid rgba(251, 146, 60, 0.28);
+                    color: #fed7aa;
+                }
+                .wiki-live-dot {
+                    width: 0.48rem;
+                    height: 0.48rem;
+                    border-radius: 999px;
+                    background: #22d3ee;
+                    animation: wiki-live-pulse 2.4s ease-in-out infinite;
+                }
+                .wiki-progress-wrap {
+                    width: min(520px, 80vw);
+                }
+                .custom-scrollbar {
+                    scrollbar-width: thin;
+                    scrollbar-color: rgba(34, 211, 238, 0.68) rgba(2, 6, 23, 0.7);
                 }
                 .custom-scrollbar::-webkit-scrollbar {
-                    width: 6px;
+                    width: 8px;
+                    height: 8px;
                 }
                 .custom-scrollbar::-webkit-scrollbar-track {
-                    background: rgba(0, 0, 0, 0.2);
+                    background: rgba(2, 6, 23, 0.72);
+                    border-radius: 999px;
                 }
                 .custom-scrollbar::-webkit-scrollbar-thumb {
-                    background: rgba(255, 255, 255, 0.1);
-                    border-radius: 3px;
+                    background: linear-gradient(180deg, rgba(34, 211, 238, 0.72), rgba(217, 70, 239, 0.62));
+                    border: 2px solid rgba(2, 6, 23, 0.92);
+                    border-radius: 999px;
                 }
                 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-                    background: rgba(255, 255, 255, 0.2);
+                    background: linear-gradient(180deg, rgba(125, 211, 252, 0.96), rgba(251, 146, 60, 0.78));
                 }
             `}</style>
 
-            <div className="w-full text-white h-full flex flex-col max-w-[1800px] mx-auto">
-                {/* Header */}
-                <div className="flex items-end justify-between border-b border-gray-800 pb-6 mb-6">
-                    <div>
-                        <h2 className="text-4xl font-bold tracking-tight text-white flex items-center gap-3">
-                            <rux-icon icon="library-books" size="large"></rux-icon>
-                            WIKI <span className="text-blue-400 text-lg font-mono font-normal opacity-80">// NEURAL ARCHIVE</span>
-                        </h2>
-                        <p className="text-gray-400 mt-1 font-mono text-xs tracking-wide">
-                            KNOWLEDGE GRAPH NODES & DEFINITIONS
-                        </p>
-                    </div>
-                    <div className="flex items-center gap-4">
-                        <div className="relative group">
-                            <div className="absolute -inset-0.5 bg-gradient-to-r from-blue-500 to-emerald-500 rounded-lg blur opacity-20 group-hover:opacity-40 transition duration-200"></div>
-                            <rux-input
-                                type="text"
-                                value={search}
-                                onInput={(e: any) => setSearch(e.target.value)}
-                                placeholder="Search neural index..."
-                                className="relative min-w-[300px]"
-                            >
-                                <rux-icon slot="prefix" icon="search" size="small"></rux-icon>
-                            </rux-input>
-                        </div>
-                    </div>
-                </div>
-
-                {error && (
-                    <div className="mb-6 p-4 bg-red-900/20 border border-red-500/30 rounded-lg flex items-center gap-3 text-red-300">
-                        <rux-icon icon="warning" size="small"></rux-icon>
-                        <span className="font-mono text-sm">{error}</span>
-                    </div>
-                )}
-
-                {loading && (
-                    <div className="flex-1 flex flex-col items-center justify-center text-gray-500 gap-4">
-                        <rux-progress value={progress} max={100}></rux-progress>
-                        <div className="font-mono text-sm animate-pulse text-blue-400">
-                            SCANNING NEURAL PATHWAYS... {progress > 0 ? `${progress}%` : ''}
-                        </div>
-                    </div>
-                )}
-
-                {!loading && termGroups.length === 0 && !error && (
-                    <div className="flex-1 flex flex-col items-center justify-center text-gray-500 gap-4">
-                        <div className="w-24 h-24 rounded-full bg-gray-800/50 flex items-center justify-center border border-gray-700">
-                            <rux-icon icon="auto-stories" size="large" className="opacity-20"></rux-icon>
-                        </div>
-                        <div className="text-center">
-                            <div className="text-lg font-medium text-gray-300">Archive Empty</div>
-                            <div className="text-sm text-gray-500 mt-1 max-w-md">
-                                No knowledge nodes detected. Process cards in the Wormhole to generate wiki entries.
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {!loading && termGroups.length > 0 && (
-                    <div className="flex-1 min-h-0 flex gap-6 overflow-hidden">
-                        {/* Left Panel: The Index */}
-                        <div className="flex-1 overflow-y-auto custom-scrollbar pr-2">
-                            <div className="wiki-grid pb-6">
-                                {termGroups.map((group) => {
-                                    const distinctCardIds = new Set(
-                                        group.entries
-                                            .map((e) => e.sourceCardId)
-                                            .filter((id): id is string => typeof id === 'string' && id.length > 0),
-                                    );
-                                    const totalEntries = group.entries.length;
-                                    const first = group.entries[0];
-                                    const isSelected =
-                                        selectedTerm &&
-                                        selectedTerm.trim().toLowerCase() === group.term.trim().toLowerCase();
-
-                                    return (
-                                        <div
-                                            key={group.term}
-                                            onClick={() => setSelectedTerm(group.term)}
-                                            className={`cursor-pointer transition-all duration-200 rounded-lg border p-4 flex flex-col gap-3 relative overflow-hidden group wiki-card-hover ${isSelected
-                                                ? 'bg-blue-900/20 border-blue-500/60 shadow-[0_0_15px_rgba(59,130,246,0.15)]'
-                                                : 'bg-gray-900/40 border-gray-800 hover:bg-gray-800/60'
-                                                }`}
-                                        >
-                                            {isSelected && <div className="absolute left-0 top-0 bottom-0 w-1 bg-blue-500"></div>}
-
-                                            <div className="flex justify-between items-start gap-2">
-                                                <h3 className={`font-bold text-lg truncate leading-tight ${isSelected ? 'text-blue-300' : 'text-gray-200 group-hover:text-white'}`}>
-                                                    {group.term}
-                                                </h3>
-                                                {first.kind && (
-                                                    <span className="px-2 py-0.5 rounded text-[10px] uppercase font-bold tracking-wider bg-gray-800 text-gray-400 border border-gray-700">
-                                                        {first.kind}
-                                                    </span>
-                                                )}
-                                            </div>
-
-                                            <div className="mt-auto flex items-center gap-4 text-[11px] font-mono text-gray-500">
-                                                <div className="flex items-center gap-1.5">
-                                                    <rux-icon icon="description" size="extra-small" className="opacity-60"></rux-icon>
-                                                    <span>{totalEntries} NODE{totalEntries !== 1 ? 'S' : ''}</span>
-                                                </div>
-                                                <div className="flex items-center gap-1.5">
-                                                    <rux-icon icon="link" size="extra-small" className="opacity-60"></rux-icon>
-                                                    <span>{distinctCardIds.size} SOURCE{distinctCardIds.size !== 1 ? 'S' : ''}</span>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-
-                        {/* Right Panel: The Inspector */}
-                        {selectedGroup && (
-                            <div className="w-[400px] xl:w-[480px] flex-shrink-0 flex flex-col glass-panel rounded-xl overflow-hidden border-l-4 border-l-blue-500/50 shadow-2xl animate-in slide-in-from-right-4 duration-300">
-                                {/* Inspector Header */}
-                                <div className="p-6 border-b border-gray-700/50 bg-gray-900/30">
-                                    <div className="flex items-start justify-between mb-4">
-                                        <div className="flex items-center gap-2 text-[10px] uppercase font-bold tracking-widest text-blue-400">
-                                            <rux-icon icon="info" size="extra-small"></rux-icon>
-                                            Node Inspector
-                                        </div>
-                                        <button
-                                            onClick={() => setSelectedTerm(null)}
-                                            className="text-gray-500 hover:text-white transition-colors"
-                                        >
-                                            <rux-icon icon="close" size="small"></rux-icon>
-                                        </button>
-                                    </div>
-                                    <h2 className="text-2xl font-bold text-white mb-2 break-words leading-tight">
-                                        {selectedGroup.term}
-                                    </h2>
-                                    {selectedGroup.entries[0]?.kind && (
-                                        <div className="inline-flex items-center gap-2 px-2 py-1 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300 text-xs font-mono">
-                                            <span className="w-1.5 h-1.5 rounded-full bg-blue-400"></span>
-                                            {selectedGroup.entries[0].kind}
-                                        </div>
-                                    )}
+            <div className="wiki-astro relative w-full text-white h-full flex flex-col max-w-[1800px] mx-auto rounded-2xl overflow-hidden p-5 md:p-6">
+                <div className="relative z-10 flex flex-col gap-5 min-h-0 h-full">
+                    <div className="wiki-glass rounded-xl p-4 md:p-5">
+                        <div className="flex flex-col xl:flex-row xl:items-end xl:justify-between gap-4">
+                            <div>
+                                <div className="wiki-terminal-label flex items-center gap-2 mb-2">
+                                    <span className="wiki-live-dot"></span>
+                                    Wormhole archive // wiki viewer
                                 </div>
+                                <h2 className="text-3xl md:text-4xl font-black tracking-tight text-white flex items-center gap-3">
+                                    <rux-icon icon="library-books" size="large" className="text-cyan-300"></rux-icon>
+                                    HAPA WIKI
+                                    <span className="text-cyan-300 text-base md:text-lg font-mono font-normal opacity-90">// NEURAL ARCHIVE</span>
+                                </h2>
+                                <p className="text-slate-400 mt-1 font-mono text-xs tracking-wide">
+                                    KNOWLEDGE GRAPH NODES, DEFINITIONS, SOURCES, AND NEXUS LINKS
+                                </p>
+                            </div>
+                            <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
+                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                                    {[
+                                        ['terms', archiveStats.terms],
+                                        ['records', archiveStats.entries],
+                                        ['sources', archiveStats.sources],
+                                        ['types', archiveStats.kinds],
+                                        ['defs', archiveStats.definitions],
+                                    ].map(([label, value]) => (
+                                        <div key={label} className="wiki-stat rounded-lg px-3 py-2 min-w-[5.4rem]">
+                                            <strong className="block text-lg font-mono leading-none">{Number(value).toLocaleString()}</strong>
+                                            <span className="text-[10px] uppercase tracking-[0.16em] text-slate-500">{label}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="relative group min-w-[280px]">
+                                    <div className="absolute -inset-px bg-gradient-to-r from-cyan-500/45 via-fuchsia-500/25 to-orange-400/30 rounded-lg blur opacity-45 group-focus-within:opacity-80 transition duration-200"></div>
+                                    <rux-input
+                                        type="text"
+                                        value={search}
+                                        onInput={(e: any) => setSearch(e.target.value)}
+                                        placeholder="Search neural index..."
+                                        className="relative w-full"
+                                    >
+                                        <rux-icon slot="prefix" icon="search" size="small"></rux-icon>
+                                    </rux-input>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
 
-                                {/* Inspector Content */}
-                                <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
-                                    {/* Definition Section */}
-                                    <div className="space-y-2">
-                                        <label className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-2">
-                                            <rux-icon icon="menu-book" size="extra-small"></rux-icon>
-                                            Definition
-                                        </label>
-                                        <rux-textarea
-                                            value={definitionDraft}
-                                            onInput={(e: any) => setDefinitionDraft(e.target.value)}
-                                            placeholder="Enter a definition for this term..."
-                                            rows={4}
-                                            className="w-full"
-                                        ></rux-textarea>
+                    {error && (
+                        <div className="wiki-glass rounded-xl p-4 border-red-500/35 flex items-center gap-3 text-red-300">
+                            <rux-icon icon="warning" size="small"></rux-icon>
+                            <span className="font-mono text-sm">{error}</span>
+                        </div>
+                    )}
+
+                    {loading && (
+                        <div className="flex-1 flex flex-col items-center justify-center text-slate-500 gap-4">
+                            <div className="wiki-progress-wrap">
+                                <rux-progress value={progress} max={100}></rux-progress>
+                            </div>
+                            <div className="font-mono text-sm animate-pulse text-cyan-300 tracking-[0.16em]">
+                                SCANNING NEURAL PATHWAYS {progress > 0 ? `// ${progress}%` : ''}
+                            </div>
+                        </div>
+                    )}
+
+                    {!loading && termGroups.length === 0 && !error && (
+                        <div className="flex-1 flex flex-col items-center justify-center text-slate-500 gap-4">
+                            <div className="wiki-glass w-28 h-28 rounded-xl flex items-center justify-center">
+                                <rux-icon icon="library-books" size="large" className="text-cyan-300/45"></rux-icon>
+                            </div>
+                            <div className="text-center">
+                                <div className="text-lg font-bold text-slate-200">Archive Empty</div>
+                                <div className="text-sm text-slate-500 mt-1 max-w-md">
+                                    No knowledge nodes detected. Process cards in the Wormhole to generate wiki entries.
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {!loading && termGroups.length > 0 && (
+                        <div className="flex-1 min-h-0 grid grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_460px] gap-5 overflow-hidden">
+                            <section className="wiki-glass rounded-xl min-h-0 overflow-hidden flex flex-col">
+                                <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-cyan-500/10">
+                                    <div>
+                                        <div className="wiki-terminal-label">Archive index</div>
+                                        <div className="text-xs text-slate-500 font-mono mt-1">
+                                            SHOWING {termGroups.length.toLocaleString()} TERMS FROM {filteredEntries.length.toLocaleString()} RECORDS
+                                        </div>
                                     </div>
-
-                                    {/* Related Terms Section */}
-                                    <div className="space-y-2">
-                                        <label className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-2">
-                                            <rux-icon icon="share" size="extra-small"></rux-icon>
-                                            Related Nodes
-                                        </label>
-                                        <rux-input
-                                            value={relatedTermsDraft}
-                                            onInput={(e: any) => setRelatedTermsDraft(e.target.value)}
-                                            placeholder="e.g. Hypercore, Protocol, Network"
-                                            className="w-full"
-                                            help-text="Comma-separated list of related terms"
-                                        ></rux-input>
+                                    <div className="hidden md:flex items-center gap-2 text-[10px] font-mono uppercase tracking-[0.16em] text-cyan-300/80">
+                                        <span className="h-px w-10 bg-gradient-to-r from-transparent to-cyan-300/70"></span>
+                                        live
                                     </div>
+                                </div>
+                                <div className="flex-1 overflow-y-auto custom-scrollbar p-3 md:p-4">
+                                    <div className="wiki-grid pb-2">
+                                        {termGroups.map((group) => {
+                                            const distinctCardIds = new Set(
+                                                group.entries
+                                                    .map((e) => e.sourceCardId)
+                                                    .filter((id): id is string => typeof id === 'string' && id.length > 0),
+                                            );
+                                            const totalEntries = group.entries.length;
+                                            const first = group.entries[0];
+                                            const isSelected =
+                                                selectedTerm &&
+                                                selectedTerm.trim().toLowerCase() === group.term.trim().toLowerCase();
 
-                                    {/* Action Button */}
-                                    <div className="pt-2">
-                                        <rux-button
-                                            onClick={handleSaveMeta}
-                                            className="w-full justify-center"
-                                            icon="save"
-                                        >
-                                            Update Knowledge Node
-                                        </rux-button>
-                                    </div>
-
-                                    <div className="h-px bg-gray-700/50 my-2"></div>
-
-                                    {/* Source Entries */}
-                                    <div className="space-y-3">
-                                        <label className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-2">
-                                            <rux-icon icon="layers" size="extra-small"></rux-icon>
-                                            Source References ({selectedGroup.entries.length})
-                                        </label>
-                                        <div className="space-y-2">
-                                            {selectedGroup.entries.map((entry) => (
+                                            return (
                                                 <div
-                                                    key={entry.wikiId + (entry.createdAt || '') + (entry.sourceCardId || '')}
-                                                    className="bg-gray-800/40 border border-gray-700/50 rounded-lg p-3 hover:border-gray-600 transition-colors"
+                                                    key={group.term}
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    aria-pressed={!!isSelected}
+                                                    onClick={() => setSelectedTerm(group.term)}
+                                                    onKeyDown={(event) => {
+                                                        if (event.key === 'Enter' || event.key === ' ') {
+                                                            event.preventDefault();
+                                                            setSelectedTerm(group.term);
+                                                        }
+                                                    }}
+                                                    className={`wiki-card interactive cursor-pointer transition-all duration-200 rounded-xl p-4 flex flex-col gap-3 overflow-hidden group ${isSelected ? 'is-selected' : ''}`}
                                                 >
-                                                    <div className="flex items-center justify-between mb-2">
-                                                        <span className="text-[10px] font-mono text-gray-500 truncate max-w-[150px]" title={entry.wikiId}>
-                                                            {entry.wikiId}
-                                                        </span>
-                                                        <span className="text-[10px] text-gray-500">
-                                                            {entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : 'Unknown Date'}
-                                                        </span>
+                                                    <div className="flex justify-between items-start gap-2">
+                                                        <h3 className={`font-black text-base truncate leading-tight ${isSelected ? 'text-cyan-200' : 'text-slate-100 group-hover:text-white'}`}>
+                                                            {group.term}
+                                                        </h3>
+                                                        {first.kind && (
+                                                            <span className="wiki-kind px-2 py-0.5 rounded text-[10px] uppercase font-bold tracking-wider">
+                                                                {first.kind}
+                                                            </span>
+                                                        )}
                                                     </div>
-                                                    {entry.sourceCardId && (
-                                                        <div className="flex items-center gap-2">
-                                                            <rux-button
-                                                                size="small"
-                                                                secondary
-                                                                className="flex-1 justify-center"
-                                                                onClick={() => handleOpenCard(entry.sourceCardId)}
-                                                            >
-                                                                Open Source Card
-                                                            </rux-button>
-                                                            <rux-button
-                                                                size="small"
-                                                                secondary
-                                                                icon="view-in-ar"
-                                                                className="flex-1 justify-center"
-                                                                onClick={() => handleOpenNexus(entry.sourceCardId)}
-                                                            >
-                                                                Nexus
-                                                            </rux-button>
+
+                                                    <div className="mt-auto grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-500">
+                                                        <div className="flex items-center gap-1.5 rounded bg-black/20 border border-slate-700/35 px-2 py-1">
+                                                            <rux-icon icon="description" size="extra-small" className="text-cyan-300/70"></rux-icon>
+                                                            <span>{totalEntries} NODE{totalEntries !== 1 ? 'S' : ''}</span>
                                                         </div>
-                                                    )}
+                                                        <div className="flex items-center gap-1.5 rounded bg-black/20 border border-slate-700/35 px-2 py-1">
+                                                            <rux-icon icon="link" size="extra-small" className="text-fuchsia-300/70"></rux-icon>
+                                                            <span>{distinctCardIds.size} SOURCE{distinctCardIds.size !== 1 ? 'S' : ''}</span>
+                                                        </div>
+                                                    </div>
                                                 </div>
-                                            ))}
-                                        </div>
+                                            );
+                                        })}
                                     </div>
                                 </div>
-                            </div>
-                        )}
-                    </div>
-                )}
+                            </section>
+
+                            {selectedGroup ? (
+                                <aside className="wiki-glass rounded-xl overflow-hidden min-h-[520px] 2xl:min-h-0 flex flex-col border-l-4 border-l-cyan-400/70 animate-in slide-in-from-right-4 duration-300">
+                                    <div className="p-5 border-b border-cyan-500/10 bg-slate-950/30">
+                                        <div className="flex items-start justify-between mb-4">
+                                            <div className="wiki-terminal-label flex items-center gap-2 text-cyan-300">
+                                                <rux-icon icon="info" size="extra-small"></rux-icon>
+                                                Node inspector
+                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedTerm(null)}
+                                                className="interactive text-slate-500 hover:text-cyan-200 transition-colors p-1 rounded border border-transparent hover:border-cyan-500/30"
+                                                aria-label="Close node inspector"
+                                            >
+                                                <rux-icon icon="close" size="small"></rux-icon>
+                                            </button>
+                                        </div>
+                                        <h2 className="text-2xl font-black text-white mb-3 break-words leading-tight">
+                                            {selectedGroup.term}
+                                        </h2>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {selectedGroup.entries[0]?.kind && (
+                                                <div className="inline-flex items-center gap-2 px-2 py-1 rounded bg-cyan-500/10 border border-cyan-400/25 text-cyan-200 text-xs font-mono">
+                                                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.7)]"></span>
+                                                    {selectedGroup.entries[0].kind}
+                                                </div>
+                                            )}
+                                            <div className="px-2 py-1 rounded bg-fuchsia-500/10 border border-fuchsia-400/20 text-fuchsia-200 text-xs font-mono">
+                                                {selectedGroup.entries.length} SOURCE RECORD{selectedGroup.entries.length !== 1 ? 'S' : ''}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-6">
+                                        <div className="space-y-2">
+                                            <label className="wiki-terminal-label flex items-center gap-2">
+                                                <rux-icon icon="description" size="extra-small"></rux-icon>
+                                                Definition
+                                            </label>
+                                            <rux-textarea
+                                                value={definitionDraft}
+                                                onInput={(e: any) => setDefinitionDraft(e.target.value)}
+                                                placeholder="Enter a definition for this term..."
+                                                rows={4}
+                                                className="w-full"
+                                            ></rux-textarea>
+                                        </div>
+
+                                        <div className="space-y-2">
+                                            <label className="wiki-terminal-label flex items-center gap-2">
+                                                <rux-icon icon="share" size="extra-small"></rux-icon>
+                                                Related nodes
+                                            </label>
+                                            <rux-input
+                                                value={relatedTermsDraft}
+                                                onInput={(e: any) => setRelatedTermsDraft(e.target.value)}
+                                                placeholder="Hypercore, Protocol, Network"
+                                                className="w-full"
+                                                help-text="Comma-separated list of related terms"
+                                            ></rux-input>
+                                        </div>
+
+                                        <div className="pt-1">
+                                            <rux-button
+                                                onClick={handleSaveMeta}
+                                                className="w-full justify-center"
+                                                icon="save"
+                                            >
+                                                Update Knowledge Node
+                                            </rux-button>
+                                        </div>
+
+                                        <div className="h-px bg-gradient-to-r from-transparent via-cyan-400/20 to-transparent my-2"></div>
+
+                                        <div className="space-y-3">
+                                            <label className="wiki-terminal-label flex items-center gap-2">
+                                                <rux-icon icon="layers" size="extra-small"></rux-icon>
+                                                Source references
+                                            </label>
+                                            <div className="space-y-2">
+                                                {selectedGroup.entries.map((entry) => (
+                                                    <div
+                                                        key={entry.wikiId + (entry.createdAt || '') + (entry.sourceCardId || '')}
+                                                        className="bg-slate-950/40 border border-slate-700/45 rounded-lg p-3 hover:border-cyan-400/35 transition-colors"
+                                                    >
+                                                        <div className="flex items-center justify-between gap-3 mb-2">
+                                                            <span className="text-[10px] font-mono text-slate-500 truncate max-w-[190px]" title={entry.wikiId}>
+                                                                {entry.wikiId}
+                                                            </span>
+                                                            <span className="text-[10px] text-slate-500 whitespace-nowrap">
+                                                                {entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : 'Unknown Date'}
+                                                            </span>
+                                                        </div>
+                                                        {entry.sourceCardId && (
+                                                            <div className="grid grid-cols-2 gap-2">
+                                                                <rux-button
+                                                                    size="small"
+                                                                    secondary
+                                                                    className="justify-center"
+                                                                    onClick={() => handleOpenCard(entry.sourceCardId)}
+                                                                >
+                                                                    Source Card
+                                                                </rux-button>
+                                                                <rux-button
+                                                                    size="small"
+                                                                    secondary
+                                                                    icon="visibility"
+                                                                    className="justify-center"
+                                                                    onClick={() => handleOpenNexus(entry.sourceCardId)}
+                                                                >
+                                                                    Nexus
+                                                                </rux-button>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </aside>
+                            ) : (
+                                <aside className="wiki-glass rounded-xl hidden 2xl:flex flex-col items-center justify-center text-center px-8 text-slate-500">
+                                    <rux-icon icon="touch-app" size="large" className="text-cyan-300/40 mb-4"></rux-icon>
+                                    <div className="wiki-terminal-label mb-2">Inspector standby</div>
+                                    <p className="text-sm max-w-xs">
+                                        Select an archive node to edit its canonical definition and inspect source card links.
+                                    </p>
+                                </aside>
+                                                    )}
+                        </div>
+                    )}
+                </div>
             </div>
         </PageContainer>
     );

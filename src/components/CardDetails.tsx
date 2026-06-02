@@ -50,6 +50,8 @@ interface CardDetailsProps {
   pipelineProgress: number;
 }
 
+type LoopVideoProvider = 'hapa-ltx' | 'sora-2' | 'sora-2-pro' | 'xai-grok-imagine' | 'openrouter-veo-3.1';
+
 // Rarity based on card type
 const getRarity = (type: string): { name: string; color: string; stars: number } => {
   const rarities: Record<string, { name: string; color: string; stars: number }> = {
@@ -92,8 +94,28 @@ const CardDetails: React.FC<CardDetailsProps> = ({
   const [showLightbox, setShowLightbox] = React.useState(false);
   const [videoGenStatus, setVideoGenStatus] = React.useState<'idle' | 'generating' | 'complete' | 'error'>('idle');
   const [generatedVideoPath, setGeneratedVideoPath] = React.useState<string | null>(null);
+  const [loopProvider, setLoopProvider] = React.useState<LoopVideoProvider>('hapa-ltx');
   const [showReveal, setShowReveal] = React.useState(false);
   const { downloadMedia } = useMediaDownload();
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const loadLoopProvider = async () => {
+      try {
+        const settings = await window.electronAPI?.getPipelineSettings?.();
+        const configured = settings?.videoLoopProvider;
+        if (!cancelled && (configured === 'sora-2' || configured === 'sora-2-pro' || configured === 'xai-grok-imagine' || configured === 'openrouter-veo-3.1' || configured === 'hapa-ltx')) {
+          setLoopProvider(configured);
+        }
+      } catch {
+        // Keep the local default when settings cannot be read.
+      }
+    };
+    loadLoopProvider();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const rarity = getRarity(card.card_data.stats?.type || 'Concept');
   const hasImage = !!card.media_prompts?.generated_image_local;
@@ -110,7 +132,8 @@ const CardDetails: React.FC<CardDetailsProps> = ({
         imagePath: card.media_prompts.generated_image_local,
         originalPrompt: card.media_prompts.base_image || card.media_prompts.video_loop || '',
         cardName: card.card_data.name,
-        imageOrder: 0
+        imageOrder: 0,
+        provider: loopProvider,
       });
 
       setVideoGenStatus('complete');
@@ -293,41 +316,56 @@ const CardDetails: React.FC<CardDetailsProps> = ({
 
               {/* Video Generation Button */}
               {hasImage && (
-                <button
-                  onClick={handleGenerateVideo}
-                  disabled={videoGenStatus === 'generating'}
-                  className={`w-full py-3 px-4 rounded-lg border flex items-center justify-center gap-2 text-sm font-mono transition-all
-                    ${videoGenStatus === 'generating'
-                      ? 'bg-purple-900/30 border-purple-500/50 text-purple-300 cursor-wait'
-                      : videoGenStatus === 'complete'
-                        ? 'bg-emerald-900/30 border-emerald-500/50 text-emerald-300'
-                        : videoGenStatus === 'error'
-                          ? 'bg-red-900/30 border-red-500/50 text-red-300'
-                          : 'bg-cyan-900/20 border-cyan-500/30 text-cyan-300 hover:bg-cyan-900/40 hover:border-cyan-500/50'
-                    }`}
-                >
-                  {videoGenStatus === 'generating' ? (
-                    <>
-                      <div className="w-4 h-4 border-2 border-purple-400/30 border-t-purple-400 rounded-full animate-spin" />
-                      Generating Video Loop...
-                    </>
-                  ) : videoGenStatus === 'complete' ? (
-                    <>
-                      <rux-icon icon="check-circle" size="small"></rux-icon>
-                      Video Generated!
-                    </>
-                  ) : videoGenStatus === 'error' ? (
-                    <>
-                      <rux-icon icon="error" size="small"></rux-icon>
-                      Failed - Try Again
-                    </>
-                  ) : (
-                    <>
-                      <rux-icon icon="movie" size="small"></rux-icon>
-                      Generate Video Loop
-                    </>
-                  )}
-                </button>
+                <div className="space-y-2">
+                  <select
+                    value={loopProvider}
+                    onChange={(e) => setLoopProvider(e.target.value as LoopVideoProvider)}
+                    disabled={videoGenStatus === 'generating'}
+                    className="w-full bg-gray-900/80 border border-gray-700 rounded px-3 py-2 text-xs text-gray-200 font-mono focus:border-cyan-500 focus:outline-none disabled:opacity-50"
+                    title="Loop video provider"
+                  >
+                    <option value="hapa-ltx">Hapa LTX local loop</option>
+                    <option value="sora-2">Sora 2 paid loop</option>
+                    <option value="sora-2-pro">Sora 2 Pro paid loop</option>
+                    <option value="xai-grok-imagine">xAI Grok Imagine paid loop</option>
+                    <option value="openrouter-veo-3.1">OpenRouter Veo 3.1 paid loop</option>
+                  </select>
+                  <button
+                    onClick={handleGenerateVideo}
+                    disabled={videoGenStatus === 'generating'}
+                    className={`w-full py-3 px-4 rounded-lg border flex items-center justify-center gap-2 text-sm font-mono transition-all
+                      ${videoGenStatus === 'generating'
+                        ? 'bg-purple-900/30 border-purple-500/50 text-purple-300 cursor-wait'
+                        : videoGenStatus === 'complete'
+                          ? 'bg-emerald-900/30 border-emerald-500/50 text-emerald-300'
+                          : videoGenStatus === 'error'
+                            ? 'bg-red-900/30 border-red-500/50 text-red-300'
+                            : 'bg-cyan-900/20 border-cyan-500/30 text-cyan-300 hover:bg-cyan-900/40 hover:border-cyan-500/50'
+                      }`}
+                  >
+                    {videoGenStatus === 'generating' ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-purple-400/30 border-t-purple-400 rounded-full animate-spin" />
+                        Generating Video Loop...
+                      </>
+                    ) : videoGenStatus === 'complete' ? (
+                      <>
+                        <rux-icon icon="check-circle" size="small"></rux-icon>
+                        Video Generated!
+                      </>
+                    ) : videoGenStatus === 'error' ? (
+                      <>
+                        <rux-icon icon="error" size="small"></rux-icon>
+                        Failed - Try Again
+                      </>
+                    ) : (
+                      <>
+                        <rux-icon icon="movie" size="small"></rux-icon>
+                        Generate Video Loop
+                      </>
+                    )}
+                  </button>
+                </div>
               )}
             </div>
 

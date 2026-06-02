@@ -10,6 +10,7 @@ This repo has been worked on by multiple humans and multiple AI agents. The goal
 If you’re new here, start with:
 - `docs/PRIORITY.md`
 - `docs/VALIDATION_PROTOCOL.md`
+- `docs/HAPA_SEQUENTIAL_PASS_PROTOCOL.md`
 - `docs/🧹housecleaning_protocol_ALWAYS_READ.md`
 - `docs/HAPA_AG_SYSTEM_REFERENCE.md`
 - `docs/Hypercore_Storage_and_DB_Reference.md`
@@ -52,6 +53,7 @@ If you’re new here, start with:
 
 - `docs/PRIORITY.md`
 - `docs/VALIDATION_PROTOCOL.md`
+- `docs/HAPA_SEQUENTIAL_PASS_PROTOCOL.md`
 - `docs/🧹housecleaning_protocol_ALWAYS_READ.md`
 - `docs/CULTIVATION_PROCESS_v3.md`
 - `docs/.mind/Comms/PROTOCOL.md`

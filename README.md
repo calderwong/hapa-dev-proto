@@ -19,7 +19,7 @@ Inferred ecosystem role: this repo acts as the Hapa operator workbench and orche
 
 Global wiki links:
 
-- `/Users/calderwong/Desktop/Hapa_Worldbuilding_Wiki/Nodes/Existing/hapa-dev-proto.md`
+- `$HAPA_WIKI_ROOT/Nodes/Existing/hapa-dev-proto.md`
 - `[[Nodes/Existing/hapa-dev-proto|hapa-dev-proto]]`
 - `[[Cards/Hapa Dev Proto Cards/Index|Hapa Dev Proto Card Vector Index]]`
 
@@ -38,6 +38,7 @@ Global wiki links:
 - **Card Library & Wormhole**
   - **Drag & Drop Import**: Easily import text, images, and videos as cards.
   - **Wormhole Pipeline**: Process cards to automatically generate summaries, extract key terms, and create wiki entries.
+  - **Rates Ledger**: Generated cards and Wormhole derivatives carry `rates[]` metadata with prompt, generated time, provider/model, and estimated or reported cost.
   - **Status Badges**: Visual indicators on cards show which artifacts have been generated.
   - **Video Playback**: Native support for playing local video files directly within the workspace.
   - **Run Stats**: Inspect the generation counts for any card.
@@ -218,6 +219,18 @@ When enabled, Electron will print the URL + token in the main-process console:
 - `GET /v1/ipc/persistence-stats` (auth)
 - `GET /v1/ipc/persistence-rebuild-card-library-index` (auth)
 - `GET /v1/ipc/nexus-index-page?coreName=card-library&direction=reverse&limit=120` (auth)
+- `GET /v1/ipc/card-rates-summary?limit=1000` (auth)
+- `GET /v1/ipc/card-rates-ledger?limit=1000` (auth)
+
+Export a wiki-readable legacy ledger with:
+
+```bash
+npm run card-rates:export
+```
+
+The export writes `data/card-rates/card-generation-rates.json` and `Operations/Card Generation Rates Ledger.md` in the Hapa worldbuilding wiki.
+
+For live Hypercore cards, the Electron bridge also exposes `cardRatesAttachMissing({ dryRun: true, limit: 250 })` so operators can preview and then append inferred `rates[]` records to older generated cards that already preserve prompt/provider/model metadata.
 
 For the full reference (including auth examples and an Operator Reality Panel smoke-test script), see:
 
@@ -346,7 +359,7 @@ Main local-first Electron/React Hapa operator app for cards, chat/workspace flow
 ### Current status
 
 - Status: **active primary app**.
-- Local source root: `/Users/calderwong/Desktop/hapa-dev-proto`.
+- Local source root: `$HAPA_DEV_PROTO_ROOT`.
 - This README is intended to be useful to both human operators and future agents: it should explain what the node is for, what it consumes, what it emits, how it connects to other Hapa nodes, and what should stay out of git.
 
 ### Inputs
@@ -370,15 +383,15 @@ Main local-first Electron/React Hapa operator app for cards, chat/workspace flow
 
 ### Related Hapa nodes
 
-- [Hapa Worldbuilding Wiki](file:///Users/calderwong/Desktop/Hapa_Worldbuilding_Wiki) — Canonical Markdown graph for lore, nodes, names, cards, systems, and provenance.
-- [Overwatch](file:///Users/calderwong/Desktop/.Overwatch) — Operations map: inventory, source index, task inbox, protocols, and runbooks.
-- [Hapa Telemetry Node](file:///Users/calderwong/Desktop/hapa-telemetry-node) — Discovery/monitoring hub for node health, capabilities, launchers, and relationships.
-- [Hapa Keys Node](file:///Users/calderwong/Desktop/hapa-keys-node) — Local key vault used by authenticated nodes and tools.
-- [Hapa Lore Node](file:///Users/calderwong/Desktop/hapa-lore-node) — Chronicle/canon service for daily progress, lore, and searchable wisdom.
-- [Hapa Anvil Node](file:///Users/calderwong/Desktop/hapa-anvil-node) — Card standardization/evaluation/forge node for turning raw card ideas into usable artifacts.
-- [Hapa Janus World Node](file:///Users/calderwong/Desktop/hapa-janus-world-node) — World-state truth kernel and event tape for Janus/desktop simulation work.
-- [Hapa MLX Station](file:///Users/calderwong/hapa-mlx-station) — Apple Silicon media-generation station that produces visual/audio assets for cards, wiki, and production runs.
-- [Hapa Lance Node](file:///Users/calderwong/Desktop/hapa-lance-node) — Local indexing/projection layer for cards, wiki chunks, embeddings, and multimodal records.
+- `$HAPA_WIKI_ROOT` — Canonical Markdown graph for lore, nodes, names, cards, systems, and provenance.
+- `$HAPA_OVERWATCH_ROOT` — Operations map: inventory, source index, task inbox, protocols, and runbooks.
+- `$HAPA_TELEMETRY_NODE_ROOT` — Discovery/monitoring hub for node health, capabilities, launchers, and relationships.
+- `$HAPA_KEYS_NODE_ROOT` — Local key vault used by authenticated nodes and tools.
+- `$HAPA_LORE_NODE_ROOT` — Chronicle/canon service for daily progress, lore, and searchable wisdom.
+- `$HAPA_ANVIL_NODE_ROOT` — Card standardization/evaluation/forge node for turning raw card ideas into usable artifacts.
+- `$HAPA_JANUS_WORLD_NODE_ROOT` — World-state truth kernel and event tape for Janus/desktop simulation work.
+- `$HAPA_MLX_STATION_ROOT` — Apple Silicon media-generation station that produces visual/audio assets for cards, wiki, and production runs.
+- `$HAPA_LANCE_NODE_ROOT` — Local indexing/projection layer for cards, wiki chunks, embeddings, and multimodal records.
 
 ### Operating contract
 

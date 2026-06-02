@@ -149,7 +149,7 @@ hapa-telemetry-node/
 
 ## Protocol
 
-See `/Users/calderwong/Desktop/.Overwatch/protocols/TELEMETRY_PROTOCOL.md`
+See `$HAPA_OVERWATCH_ROOT/protocols/TELEMETRY_PROTOCOL.md`
 
 ## License
 

@@ -18,6 +18,9 @@ This repo is often worked on by multiple AI agents (and sometimes humans) at the
   - When possible, create new modules instead of rewriting shared ones.
 - **Leave trails**
   - Every agent session should leave a note in `docs/.mind/Comms/`.
+  - For significant progress completions, also write an Overwatch check-in briefing + update runnable validation cards:
+    - `$HAPA_OVERWATCH_ROOT/ecosystem/BRIEFING_PROTOCOL.md`
+    - `$HAPA_OVERWATCH_ROOT/ecosystem/TEST_CARD_DECK.md`
 
 ## Naming conventions (for Comms files)
 

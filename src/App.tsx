@@ -30,8 +30,12 @@ import CampRefactor from './pages/CampRefactor';
 import Pipeline from './pages/Pipeline';
 import Mermaid from './pages/Mermaid';
 import FlowForger from './pages/FlowForger';
+import NodeFlows from './pages/NodeFlows';
 import Nexus from './pages/Nexus';
 import OperatorRealityPanel from './pages/OperatorRealityPanel';
+import MasterDashboard from './pages/MasterDashboard';
+import AtlasDashboard from './pages/AtlasDashboard';
+import HapaCardQuest from './pages/HapaCardQuest';
 
 function App() {
   useEffect(() => {
@@ -66,6 +70,9 @@ function App() {
                   <Route path="p2p" element={<P2P />} />
                   <Route path="settings" element={<Settings />} />
                   <Route path="admin" element={<Admin />} />
+                  <Route path="master" element={<MasterDashboard />} />
+                  <Route path="atlas" element={<AtlasDashboard />} />
+                  <Route path="hapa-card-quest" element={<HapaCardQuest />} />
                   <Route path="local-llama" element={<LocalLlama />} />
                   <Route path="local-vision" element={<LocalVision />} />
                   <Route path="revid" element={<Revid />} />
@@ -81,6 +88,7 @@ function App() {
                   <Route path="camp" element={<CampRefactor />} />
                   <Route path="pipeline" element={<Pipeline />} />
                   <Route path="mermaid" element={<Mermaid />} />
+                  <Route path="node-flows" element={<NodeFlows />} />
                   <Route path="flow" element={<FlowForger />} />
                   <Route path="thors-hamma" element={<ThorsHamma />} />
                   <Route path="prototypes" element={<Prototypes />} />
