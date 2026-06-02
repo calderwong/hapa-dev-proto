@@ -1803,7 +1803,7 @@ const getHapaMasterNodeDefinitions = (): HapaMasterNodeDefinition[] => {
   const janusDir = path.join(desktopDir, 'hapa-janus-world-node');
   const cryptoDir = path.join(desktopDir, 'hapa-crypto-node');
 
-  return [
+  const definitions: HapaMasterNodeDefinition[] = [
     {
       id: 'app-chat',
       label: 'Chat',
@@ -2218,7 +2218,9 @@ const getHapaMasterNodeDefinitions = (): HapaMasterNodeDefinition[] => {
         cwd: cryptoDir,
       },
     },
-  ].map(withHapaMasterNodeIcon);
+  ];
+
+  return definitions.map(withHapaMasterNodeIcon);
 };
 
 const trimSlash = (value: string) => value.replace(/\/+$/, '');
