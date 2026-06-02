@@ -28,6 +28,6 @@ Use these tokens in source docs and manifests instead of private absolute checko
 
 Rules:
 
-- Source docs should use tokens, not `/Users/...` paths.
+- Source docs should use tokens, not local home-directory paths.
 - Runtime settings may resolve tokens through environment variables.
 - Generated app data should move through `$HAPA_VAULT_ROOT`, not Git.
