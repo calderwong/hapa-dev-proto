@@ -12,6 +12,10 @@ interface Projectile {
 interface SpaceshipProps {
     enabled: boolean;
     invertY?: boolean;
+    motionScale?: number;
+    effectsEnabled?: boolean;
+    projectileLimit?: number;
+    reticleOpacity?: number;
     onHitCard?: (cardId: string) => void;
     cardPositions?: Map<string, [number, number, number]>;
 }
@@ -19,6 +23,10 @@ interface SpaceshipProps {
 export const Spaceship: React.FC<SpaceshipProps> = ({
     enabled,
     invertY = false,
+    motionScale = 1,
+    effectsEnabled = true,
+    projectileLimit = 7,
+    reticleOpacity = 0.65,
     onHitCard,
     cardPositions = new Map(),
 }) => {
@@ -45,14 +53,15 @@ export const Spaceship: React.FC<SpaceshipProps> = ({
     const bestHitRef = useRef(new THREE.Vector3());
 
     // Ship parameters
-    const ACCELERATION = 0.015;
-    const MAX_SPEED = 0.5;
+    const safeMotionScale = Math.max(0.2, Math.min(1, motionScale));
+    const ACCELERATION = 0.015 * safeMotionScale;
+    const MAX_SPEED = 0.5 * safeMotionScale;
     const DRAG = 0.98;
-    const TURN_SPEED = 0.03;
-    const MOUSE_TURN_SPEED = 0.06;
-    const MOUSE_PITCH_SPEED = 0.05;
+    const TURN_SPEED = 0.03 * safeMotionScale;
+    const MOUSE_TURN_SPEED = 0.06 * safeMotionScale;
+    const MOUSE_PITCH_SPEED = 0.05 * safeMotionScale;
     const MOUSE_DEADZONE = 0.03;
-    const PROJECTILE_SPEED = 1.5;
+    const PROJECTILE_SPEED = 1.5 * Math.max(0.5, safeMotionScale);
     const PROJECTILE_LIFETIME = 3000; // ms
     const FIRE_COOLDOWN = 150; // ms
     const RETICLE_FALLBACK_DISTANCE = 30;
@@ -72,9 +81,15 @@ export const Spaceship: React.FC<SpaceshipProps> = ({
             createdAt: Date.now(),
         };
 
-        setProjectiles(prev => [...prev, projectile]);
+        setProjectiles(prev => [...prev, projectile].slice(-Math.max(1, projectileLimit)));
         setProjectileIdCounter(prev => prev + 1);
-    }, [PROJECTILE_SPEED, projectileIdCounter]);
+    }, [PROJECTILE_SPEED, projectileIdCounter, projectileLimit]);
+
+    useEffect(() => {
+        if (enabled) return;
+        keysRef.current.clear();
+        setProjectiles([]);
+    }, [enabled]);
 
     // Handle keyboard input
     useEffect(() => {
@@ -112,7 +127,9 @@ export const Spaceship: React.FC<SpaceshipProps> = ({
             mouseRef.current.y = -(e.clientY / window.innerHeight) * 2 + 1;
         };
 
-        const handleClick = () => {
+        const handleClick = (event: MouseEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('button,input,textarea,select,[data-nexus-ship-ui]')) return;
             const now = Date.now();
             if (now - lastFireRef.current > FIRE_COOLDOWN) {
                 lastFireRef.current = now;
@@ -340,47 +357,46 @@ export const Spaceship: React.FC<SpaceshipProps> = ({
                     />
                 </mesh>
 
-                {/* Engine glow */}
-                <mesh position={[0, 0, 0.6]}>
-                    <sphereGeometry args={[0.12, 8, 8]} />
-                    <meshBasicMaterial
-                        color="#ff6600"
-                        transparent
-                        opacity={0.9}
-                    />
-                </mesh>
-
-                {/* Engine trail */}
-                <mesh position={[0, 0, 0.9]}>
-                    <coneGeometry args={[0.08, 0.5, 8]} />
-                    <meshBasicMaterial
-                        color="#ff4400"
-                        transparent
-                        opacity={0.6}
-                    />
-                </mesh>
-
-                {/* Point light for ship glow */}
-                <pointLight color="#00ffff" intensity={0.5} distance={3} />
+                {effectsEnabled && (
+                    <>
+                        <mesh position={[0, 0, 0.6]}>
+                            <sphereGeometry args={[0.1, 8, 8]} />
+                            <meshBasicMaterial
+                                color="#ff6600"
+                                transparent
+                                opacity={0.55}
+                            />
+                        </mesh>
+                        <mesh position={[0, 0, 0.88]}>
+                            <coneGeometry args={[0.06, 0.38, 8]} />
+                            <meshBasicMaterial
+                                color="#ff4400"
+                                transparent
+                                opacity={0.32}
+                            />
+                        </mesh>
+                        <pointLight color="#00ffff" intensity={0.28} distance={2.4} />
+                    </>
+                )}
             </group>
 
             <group ref={reticleRef}>
                 <mesh>
-                    <ringGeometry args={[0.18, 0.24, 18]} />
-                    <meshBasicMaterial color="#00ffff" transparent opacity={0.85} />
+                    <ringGeometry args={[0.1, 0.145, 18]} />
+                    <meshBasicMaterial color="#00ffff" transparent opacity={reticleOpacity} depthWrite={false} />
                 </mesh>
                 <mesh>
-                    <circleGeometry args={[0.04, 12]} />
-                    <meshBasicMaterial color="#ffffff" transparent opacity={0.9} />
+                    <circleGeometry args={[0.022, 12]} />
+                    <meshBasicMaterial color="#ffffff" transparent opacity={Math.min(0.65, reticleOpacity + 0.1)} depthWrite={false} />
                 </mesh>
             </group>
 
             {/* Projectiles */}
             {projectiles.map(proj => (
                 <mesh key={proj.id} position={[proj.position.x, proj.position.y, proj.position.z]}>
-                    <sphereGeometry args={[0.1, 8, 8]} />
-                    <meshBasicMaterial color="#ffff00" />
-                    <pointLight color="#ffff00" intensity={0.3} distance={2} />
+                    <sphereGeometry args={[0.07, 8, 8]} />
+                    <meshBasicMaterial color="#ffff00" transparent opacity={effectsEnabled ? 0.8 : 0.55} />
+                    {effectsEnabled && <pointLight color="#ffff00" intensity={0.18} distance={1.6} />}
                 </mesh>
             ))}
         </>

@@ -5,6 +5,7 @@ import { useDragCanvas } from '../../contexts/DragCanvasContext';
 import type { OverlayLayoutState } from '../../contexts/DragCanvasContext';
 import { DEFAULT_CARD_POSE, getOverlayZBaseline, OVERLAY_CARD_Z_MAX, OVERLAY_CARD_Z_MIN, OVERLAY_CARD_Z_STEP } from '../../contexts/DragCanvasContext';
 import { playCardClickSound, playCardDepthNudgeSound, playCardDropSound, playCardMoveTickSound, playCardPickUpSound, playCardSnapSound } from '../../utils/audio';
+import { executePlacementCommit } from '../../placement/contracts';
 
 interface FloatingCardProps {
   item: DragItem;
@@ -348,6 +349,7 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
     const dragEl = dragRef.current;
     const visualEl = visualRef.current;
     if (!dragEl || !visualEl) return;
+    const placementDuration = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
 
     const setDragging = (next: boolean) => {
       const prev = dragStateRef.current.isDragging;
@@ -358,12 +360,55 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
 
     let onWinMove: ((ev: PointerEvent) => void) | null = null;
     let onWinUp: ((ev: PointerEvent) => void) | null = null;
+    let onWinKeyDown: ((ev: KeyboardEvent) => void) | null = null;
 
     const clearWindowListeners = () => {
       if (onWinMove) window.removeEventListener('pointermove', onWinMove as any, true);
       if (onWinUp) window.removeEventListener('pointerup', onWinUp as any, true);
+      if (onWinKeyDown) window.removeEventListener('keydown', onWinKeyDown as any, true);
       onWinMove = null;
       onWinUp = null;
+      onWinKeyDown = null;
+    };
+
+    const finishSnapCommit = async (zone: (typeof snapZonesRef.current)[number]) => {
+      let accepted = false;
+      let message = 'Drop target rejected the card.';
+      try {
+        const result = await executePlacementCommit(() => zone.onSnap(item), () => removeItem(item.id));
+        if (result.accepted) {
+          accepted = true;
+          message = result.message;
+        } else {
+          message = result.reason || message;
+        }
+        window.dispatchEvent(new CustomEvent('hapa.overlayCard.dropResult', {
+          detail: { id: item.id, zoneId: zone.id, ...result },
+        }));
+        if (accepted) return;
+      } catch (err) {
+        message = err instanceof Error ? err.message : 'The drop target failed.';
+        console.warn('[FloatingCard] snap commit failed', err);
+        window.dispatchEvent(new CustomEvent('hapa.overlayCard.dropResult', {
+          detail: { id: item.id, zoneId: zone.id, accepted: false, code: 'error', reason: message },
+        }));
+      } finally {
+        setDragging(false);
+        clearWindowListeners();
+        dragEl.onpointermove = null;
+        dragEl.onpointerup = null;
+        dragEl.onlostpointercapture = null;
+      }
+
+      animate(dragEl, {
+        translateX: sessionStartRef.current.tx,
+        translateY: sessionStartRef.current.ty,
+        duration: placementDuration,
+        easing: 'outQuad',
+      });
+      state.current.currentTx = sessionStartRef.current.tx;
+      state.current.currentTy = sessionStartRef.current.ty;
+      startSway();
     };
 
     const undockIfDocked = () => {
@@ -583,23 +628,16 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
         animate(dragEl, {
           translateX: tx,
           translateY: ty,
-          duration: 180,
+          duration: placementDuration,
           easing: 'outQuad',
         });
 
         animate(visualEl, {
           scale: Math.max(0.22, Math.min(1, s)),
           translateZ: 0,
-          duration: 180,
+          duration: placementDuration,
           easing: 'outQuad',
-        }).then(() => {
-          try {
-            zone.onSnap(item);
-          } catch (err) {
-            console.warn('[FloatingCard] snap onSnap failed', err);
-          }
-          removeItem(item.id);
-        });
+        }).then(() => finishSnapCommit(zone));
         return;
       }
 
@@ -712,23 +750,16 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
         animate(dragEl, {
           translateX: tx,
           translateY: ty,
-          duration: 180,
+          duration: placementDuration,
           easing: 'outQuad',
         });
 
         animate(visualEl, {
           scale: Math.max(0.22, Math.min(1, s)),
           translateZ: 0,
-          duration: 180,
+          duration: placementDuration,
           easing: 'outQuad',
-        }).then(() => {
-          try {
-            zone.onSnap(item);
-          } catch (err) {
-            console.warn('[FloatingCard] snap onSnap failed', err);
-          }
-          removeItem(item.id);
-        });
+        }).then(() => finishSnapCommit(zone));
         return;
       }
 
@@ -803,6 +834,23 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
          stopSway();
        }
 
+       onWinKeyDown = (ev: KeyboardEvent) => {
+         if (ev.key !== 'Escape' || !dragStateRef.current.isDragging) return;
+         ev.preventDefault();
+         ev.stopPropagation();
+         state.current.currentTx = sessionStartRef.current.tx;
+         state.current.currentTy = sessionStartRef.current.ty;
+         animate(dragEl, { translateX: sessionStartRef.current.tx, translateY: sessionStartRef.current.ty, duration: 0 });
+         setDragging(false);
+         clearWindowListeners();
+         dragEl.onpointermove = null;
+         dragEl.onpointerup = null;
+         dragEl.onlostpointercapture = null;
+         startSway();
+         window.dispatchEvent(new CustomEvent('hapa.overlayCard.dropResult', { detail: { id: item.id, accepted: false, code: 'cancelled', reason: 'Placement cancelled. Card returned to its starting position.' } }));
+       };
+       window.addEventListener('keydown', onWinKeyDown as any, true);
+
        // Assign handlers directly to avoid add/remove complexity with closures
        dragEl.onpointermove = (ev) => handlePointerMove(ev, startX, startY, initialTx, initialTy);
        dragEl.onpointerup = (ev) => handlePointerUp(ev, startX, startY);
@@ -837,6 +885,7 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
       dragEl.onpointermove = null;
       dragEl.onpointerup = null;
       clearWindowListeners();
+      setDragging(false);
       
       anims.current.pulse?.pause();
       anims.current.bob?.pause();
@@ -899,9 +948,30 @@ export const FloatingCard: React.FC<FloatingCardProps> = ({ item, formationTarge
       ref={dragRef}
       data-overlay-card="true"
       data-overlay-card-id={item.id}
-      className="absolute relative pointer-events-auto cursor-grab active:cursor-grabbing touch-none [will-change:transform] [transform-style:preserve-3d]"
+      role="button"
+      tabIndex={0}
+      aria-label={`${item.data?.name || item.data?.title || item.id}. Press Enter to select, arrow keys to move, or R to return.`}
+      className="absolute pointer-events-auto cursor-grab active:cursor-grabbing touch-none [will-change:transform] [transform-style:preserve-3d]"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          setSelectedItemId((prev) => prev === item.id ? null : item.id);
+          return;
+        }
+        if (e.key === 'r' || e.key === 'R' || e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          removeItem(item.id);
+          return;
+        }
+        const step = e.shiftKey ? 32 : 8;
+        const delta = e.key === 'ArrowLeft' ? [-step, 0] : e.key === 'ArrowRight' ? [step, 0] : e.key === 'ArrowUp' ? [0, -step] : e.key === 'ArrowDown' ? [0, step] : null;
+        if (delta) {
+          e.preventDefault();
+          updateItemPosition(item.id, (item.tx ?? 0) + delta[0], (item.ty ?? 0) + delta[1]);
+        }
+      }}
       style={{
         left: item.initialRect.left,
         top: item.initialRect.top,

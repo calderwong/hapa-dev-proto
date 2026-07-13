@@ -66,7 +66,7 @@ User saves message → createMessageCard() → card-library core
 
 ### What Happened
 - Needed an icon for the new "Diagrams" nav item.
-- Searched web, found "Astro UXDS extends Material Design".
+- Searched web, found "Hapa Neoblade extends Material Design".
 - Assumed any Material icon (`schema`, `account-tree`) would work.
 - They didn't render. Wasted turns fixing it.
 - Finally found `timeline` worked by trial/checking the official list.
@@ -79,7 +79,7 @@ User saves message → createMessageCard() → card-library core
 ### The Fix
 - Established **Validation Protocol** (`docs/VALIDATION_PROTOCOL.md`).
 - Core rule: **Verify from primary source** (official docs/repo) before implementing.
-- Updated memory to specifically check the Astro UXDS Icon Library.
+- Updated memory to specifically check the Hapa Neoblade Icon Library.
 
 ### Improvement for Next Time
 - When using a component library (Astro, Lucide, etc.), **keep the official icon/component list open** in a browser tab.

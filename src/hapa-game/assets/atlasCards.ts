@@ -12,11 +12,20 @@ interface AtlasCardRow {
 const normalizeLocalPath = (raw?: string) => {
   if (!raw) return undefined;
   const value = raw.trim();
-  const fileMarker = value.match(/file:\/?(.+)$/i);
-  if (fileMarker?.[1]) {
-    return decodeURIComponent(fileMarker[1].replace(/^\/\//, '/'));
+  if (!value) return undefined;
+  if (/^file:/i.test(value)) {
+    try {
+      return decodeURIComponent(new URL(value).pathname);
+    } catch {
+      const withoutScheme = value.replace(/^file:(\/\/)?/i, '');
+      return decodeURIComponent(withoutScheme).replace(/\\/g, '/');
+    }
   }
-  return value;
+  const normalized = value.replace(/\\/g, '/');
+  if (/^(Users|Volumes|Applications|Library|System|private|tmp|var)\//.test(normalized)) {
+    return `/${normalized}`;
+  }
+  return normalized;
 };
 
 const toDataUrl = (value: { base64: string; mimeType?: string } | string, fallbackMime = 'image/png') => {
@@ -32,6 +41,8 @@ const readCardImage = async (assetPath?: string, mimeType?: string) => {
   if (!normalized || !window.electronAPI?.readFileAsBase64) return undefined;
   try {
     const result = await window.electronAPI.readFileAsBase64(normalized);
+    if (typeof result !== 'string' && !result?.base64) return undefined;
+    if (typeof result === 'string' && !result) return undefined;
     return toDataUrl(result, mimeType || 'image/png');
   } catch {
     return undefined;

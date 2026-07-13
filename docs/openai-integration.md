@@ -394,11 +394,56 @@ Gemini does not currently use the `audioMode` setting, but it’s easy to layer 
 
 ---
 
-## 10. Future enhancements
+## 10. Provider error normalization
+
+Chat provider failures now use a shared envelope:
+
+```ts
+interface NormalizedProviderError {
+  schema: 'hapa.provider-error.v1';
+  provider: 'gemini' | 'openai' | 'llama' | 'aimlapi' | 'unknown';
+  code:
+    | 'missing_api_key'
+    | 'auth'
+    | 'rate_limited'
+    | 'model_unavailable'
+    | 'network'
+    | 'timeout'
+    | 'invalid_request'
+    | 'server_error'
+    | 'unknown';
+  title: string;
+  message: string;
+  action: string;
+  retryable: boolean;
+  status?: number;
+  model?: string;
+}
+```
+
+Implementation notes:
+
+- Electron chat handlers use `electron/provider-errors.ts` to classify and sanitize failures before throwing an IPC-safe error payload.
+- The renderer uses `src/utils/providerErrors.ts` to parse IPC errors, fall back for legacy/raw errors, and render a consistent Chat message with title, message, next action, provider, model, HTTP status, and code.
+- Success responses are unchanged: Gemini/OpenAI/local llama still return `{ content, model, provider }`; AIMLAPI still returns content that Chat wraps into the existing result shape.
+- Sanitization removes bearer tokens, common API key patterns, `?key=...` query values, data URLs, and very large base64-like payloads before anything is shown in Chat.
+- Common mappings:
+  - Missing configured key -> `missing_api_key`, action to open Settings.
+  - HTTP 401/403 or invalid key text -> `auth`.
+  - HTTP 429, quota, or rate-limit text -> `rate_limited`.
+  - HTTP 404/model-not-found text -> `model_unavailable`.
+  - `ECONNREFUSED`, `ENOTFOUND`, `ECONNRESET`, fetch/socket/network text -> `network`.
+  - Timeout text -> `timeout`.
+  - HTTP 400 or invalid request/argument text -> `invalid_request`.
+  - HTTP 5xx -> `server_error`.
+
+---
+
+## 11. Future enhancements
 
 Some directions you can take this integration next:
 
 - **Streaming**: move from single-response Chat Completions to streaming SSE in Electron and incremental rendering in React.
 - **Unified provider abstraction**: wrap Gemini + OpenAI behind a shared `ChatProvider` interface to better support future providers (e.g. local models, Vertex AI).
 - **Realtime audio**: when appropriate OpenAI / Gemini realtime APIs are stable, replace the stubbed `realtime` mode with a true streaming audio/text channel.
-- **Richer error handling**: normalize error shapes from Gemini and OpenAI so that the UI can offer consistent messaging (rate limits, invalid keys, etc.).
+- **Provider diagnostics**: add opt-in telemetry counters for provider error categories, retry outcomes, and model-specific failure rates.

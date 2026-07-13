@@ -34,3 +34,16 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #374151;
 }
+
+/* Hapa design standard: freeze all animation loops (design audit 2026-06-09, dg-finding-dev-proto).
+   Covers Tailwind animate-* utilities used across the merged mini-apps. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

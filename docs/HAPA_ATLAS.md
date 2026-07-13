@@ -1,6 +1,6 @@
 # Hapa Atlas
 
-Hapa Atlas is the local master record for Hapa cards, media, assets, wiki entries, documents, artifacts, apps, and their relationships.
+Hapa Atlas is the local searchable projection for Hapa Cards and the local record for media, assets, wiki entries, documents, artifacts, apps, and their relationships. Overwind—not Atlas—is the subscriber source of truth for acknowledged Universal Hapa Cards.
 
 ## Shape
 
@@ -8,6 +8,7 @@ Hapa Atlas is the local master record for Hapa cards, media, assets, wiki entrie
 - NoSQL layer: every entity has `metadata_json` and `document_json`, preserving flexible source records without flattening them away.
 - ARM layer: `atlas_relationships` stores asset/card/document relationships, and `atlas_context_attributes` stores append-only contextual attributes with supersession history.
 - Analysis layer: `atlas_asset_analysis` stores image/video model descriptions, labels, and metadata for reuse.
+- Avatar-agent layer: the Second Brain avatar-agent contract syncs into generic entities, relationships, context attributes, and events.
 
 ## Main Tables
 
@@ -18,6 +19,12 @@ Hapa Atlas is the local master record for Hapa cards, media, assets, wiki entrie
 - `atlas_asset_analysis`: model outputs for image/video/audio inspection.
 - `atlas_analysis_jobs`: queued/running/succeeded/failed asset analysis work.
 - `atlas_events`: audit stream for Atlas mutations.
+
+Avatar-agent contract sync uses:
+
+- `kind='agent_archetype'` for Hapa Avatar Genesis and Hapa Avatar Journal Maintenance.
+- `kind='prompt_contract'`, `kind='schema'`, `kind='harness'`, and `kind='persistence_target'` for the records those archetypes depend on.
+- `atlas_context_attributes` in context `hapa.avatar-agent.contract.v1` for required outputs, classification labels, harness bindings, persistence targets, and contract path.
 
 ## Context Attributes
 
@@ -76,6 +83,8 @@ npm run atlas -- analysis --limit 50
 npm run atlas -- jobs --status failed
 npm run atlas -- analyze-assets --provider local --limit 10
 npm run atlas -- analyze-assets --provider gemini --entity atlas-asset-... --force
+npm run atlas -- sync-avatar-agents --contract /Users/calderwong/Documents/Codex/2026-05-25/can-you-grab-my-1-amazon/hapa_second_brain/hapa_avatar_agents/avatar-agent-contract.json
+npm run atlas -- search --text "Hapa Avatar Genesis" --kind agent_archetype
 npm run atlas -- query --sql "SELECT kind, COUNT(*) count FROM atlas_entities GROUP BY kind"
 ```
 
@@ -86,6 +95,9 @@ Use `--db /path/to/atlas.db` or `HAPA_ATLAS_DB=/path/to/atlas.db` for non-defaul
 Atlas healing currently:
 
 - replays `card-library` into Atlas entities and card-to-asset relationships
+- rebuilds the Universal Card slice from a fixed Overwind snapshot, then resumes and acknowledges ordered deltas as subscriber `hapa-dev-proto-atlas`
+
+Atlas stores compact searchable Card metadata and hydrates full authoritative content from Overwind on demand. Its `overwind_card_cursor`, truth state, and sync time make stale/offline state explicit; local Card entities are never presented as acknowledged truth when that cursor is behind.
 - scans local roots such as app wormhole media, repo docs/public assets, the Hapa wiki, and `.Overwatch`
 - hashes files up to the configured limit
 - extracts text for small text-like documents

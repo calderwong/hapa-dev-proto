@@ -240,7 +240,7 @@ const resolveImageQueueProvider = (
   paidBlast: boolean,
   maxQueue: boolean,
 ): CardImageQueueProvider => {
-  const normalized = provider || 'hapa-ltx';
+  const normalized = provider || 'hapa-media';
   return paidBlast && maxQueue ? normalizePaidImageProvider(normalized) : normalized;
 };
 

@@ -1,8 +1,9 @@
-import React, { useRef, useState, useMemo } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import * as THREE from 'three';
 import type { GraphNode, NodeType } from './graphTypes';
+import { acquireNexusTexture, resolveTextureSource, type NexusTextureHandle } from './textureCache';
 
 // Node type visual config
 const NODE_CONFIG: Record<NodeType, { icon: string; defaultColor: string; shape: 'sphere' | 'box' | 'octahedron' }> = {
@@ -22,6 +23,10 @@ interface ComponentNode3DProps {
     node: GraphNode;
     position?: [number, number, number];
     isFocused?: boolean;
+    motionEnabled?: boolean;
+    textureEnabled?: boolean;
+    showLabel?: boolean;
+    onAssetError?: (issue: { nodeId: string; source: string; message: string }) => void;
     onClick?: () => void;
 }
 
@@ -29,6 +34,10 @@ export const ComponentNode3D: React.FC<ComponentNode3DProps> = ({
     node,
     position = [0, 0, 0],
     isFocused = false,
+    motionEnabled = true,
+    textureEnabled = true,
+    showLabel = true,
+    onAssetError,
     onClick,
 }) => {
     const groupRef = useRef<THREE.Group>(null);
@@ -37,31 +46,60 @@ export const ComponentNode3D: React.FC<ComponentNode3DProps> = ({
     const config = NODE_CONFIG[node.type] || NODE_CONFIG.card;
     const nodeColor = node.color || config.defaultColor;
     const nodeSize = (node.size || 0.6) * 0.8; // Scale down a bit
+    const [texture, setTexture] = useState<THREE.Texture | null>(null);
     
     // Load texture for image nodes
-    const texture = useMemo(() => {
-        if (node.thumbnailUrl && (node.type === 'image' || node.type === 'video')) {
-            const loader = new THREE.TextureLoader();
-            try {
-                const tex = loader.load(node.thumbnailUrl);
-                tex.minFilter = THREE.LinearFilter;
-                return tex;
-            } catch {
-                return null;
-            }
+    useEffect(() => {
+        let cancelled = false;
+        let handle: NexusTextureHandle | null = null;
+        setTexture(null);
+
+        if (!textureEnabled || !node.thumbnailUrl || (node.type !== 'image' && node.type !== 'video')) {
+            return;
         }
-        return null;
-    }, [node.thumbnailUrl, node.type]);
+
+        (async () => {
+            try {
+                const resolvedUrl = await resolveTextureSource(node.thumbnailUrl!);
+                const nextHandle = await acquireNexusTexture(resolvedUrl);
+                if (cancelled) {
+                    nextHandle.release();
+                    return;
+                }
+                handle = nextHandle;
+                setTexture(nextHandle.texture);
+            } catch (error) {
+                if (!cancelled) setTexture(null);
+                if (!cancelled) {
+                    onAssetError?.({
+                        nodeId: node.id,
+                        source: node.thumbnailUrl!,
+                        message: error instanceof Error ? error.message : 'Unable to load component texture',
+                    });
+                }
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+            handle?.release();
+        };
+    }, [node.id, node.thumbnailUrl, node.type, onAssetError, textureEnabled]);
     
     // Gentle float animation
     useFrame((state) => {
         if (groupRef.current) {
-            const offset = node.id.charCodeAt(0) * 0.1;
-            groupRef.current.position.y = position[1] + Math.sin(state.clock.elapsedTime * 0.6 + offset) * 0.03;
-            
-            // Slight rotation for non-focused nodes
-            if (!isFocused) {
-                groupRef.current.rotation.y = Math.sin(state.clock.elapsedTime * 0.4 + offset) * 0.1;
+            if (motionEnabled) {
+                const offset = node.id.charCodeAt(0) * 0.1;
+                groupRef.current.position.y = position[1] + Math.sin(state.clock.elapsedTime * 0.6 + offset) * 0.03;
+
+                // Slight rotation for non-focused nodes
+                if (!isFocused) {
+                    groupRef.current.rotation.y = Math.sin(state.clock.elapsedTime * 0.4 + offset) * 0.1;
+                }
+            } else {
+                groupRef.current.position.y = position[1];
+                groupRef.current.rotation.y = 0;
             }
         }
     });
@@ -145,30 +183,32 @@ export const ComponentNode3D: React.FC<ComponentNode3DProps> = ({
             )}
             
             {/* HTML label */}
-            <Html
-                position={[0, -nodeSize * 0.6, 0]}
-                center
-                distanceFactor={8}
-                style={{ pointerEvents: 'none' }}
-            >
-                <div className="select-none text-center">
-                    <div className="text-lg">{config.icon}</div>
-                    <div 
-                        className="text-[9px] font-mono px-1 py-0.5 rounded whitespace-nowrap max-w-[80px] truncate"
-                        style={{ 
-                            backgroundColor: 'rgba(0,0,0,0.7)',
-                            color: nodeColor,
-                        }}
-                    >
-                        {node.label}
-                    </div>
-                    {node.index !== undefined && (
-                        <div className="text-[8px] text-gray-500">
-                            #{node.index + 1}
+            {showLabel && (
+                <Html
+                    position={[0, -nodeSize * 0.6, 0]}
+                    center
+                    distanceFactor={8}
+                    style={{ pointerEvents: 'none' }}
+                >
+                    <div className="select-none text-center">
+                        <div className="text-lg">{config.icon}</div>
+                        <div
+                            className="text-[9px] font-mono px-1 py-0.5 rounded whitespace-nowrap max-w-[80px] truncate"
+                            style={{
+                                backgroundColor: 'rgba(0,0,0,0.7)',
+                                color: nodeColor,
+                            }}
+                        >
+                            {node.label}
                         </div>
-                    )}
-                </div>
-            </Html>
+                        {node.index !== undefined && (
+                            <div className="text-[8px] text-gray-500">
+                                #{node.index + 1}
+                            </div>
+                        )}
+                    </div>
+                </Html>
+            )}
         </group>
     );
 };

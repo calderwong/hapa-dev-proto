@@ -9,6 +9,7 @@ Use Hapa Atlas when an agent needs a local answer about cards, assets, wiki file
 3. Use `atlasQuery()` only for read-only SQL inspection.
 4. Use `atlasHeal()` when inventory looks incomplete.
 5. Use `atlasAnalyzeAssets()` when assets exist but lack reusable media metadata.
+6. Use `npm run atlas -- sync-avatar-agents` when Second Brain avatar-agent archetypes, prompts, schemas, or persistence targets change.
 
 ## Common Queries
 
@@ -73,6 +74,13 @@ await window.electronAPI.atlasAppendContextAttribute({
 });
 ```
 
+Sync Hapa Avatar Agent archetypes from Second Brain:
+
+```bash
+npm run atlas -- sync-avatar-agents --contract /Users/calderwong/Documents/Codex/2026-05-25/can-you-grab-my-1-amazon/hapa_second_brain/hapa_avatar_agents/avatar-agent-contract.json
+npm run atlas -- search --text "Hapa Avatar Journal Maintenance" --kind agent_archetype
+```
+
 Supersede a value while preserving history:
 
 ```js
@@ -94,6 +102,7 @@ await window.electronAPI.atlasAppendContextAttribute({
 - Use `atlasUpsertAssetAnalysis()` for model-generated image/video metadata.
 - Prefer local `atlasAnalyzeAssets()` before external semantic analysis; it stores cheap metadata that can help route expensive work.
 - Use healing instead of manual bulk inserts when records may already exist elsewhere.
+- For avatar-agent archetypes, treat Second Brain as source of truth and use `sync-avatar-agents`; do not hand-edit the generated Atlas entities.
 
 ## Source Of Truth
 

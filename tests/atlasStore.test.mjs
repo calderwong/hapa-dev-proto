@@ -102,3 +102,37 @@ test('AtlasStore indexes cards, assets, relationships, search, and context histo
 
   atlas.close();
 });
+
+test('AtlasStore discards an interrupted partial Overwind rebuild instead of presenting it as truth', async (t) => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'hapa-atlas-recovery-test-'));
+  const atlas = new AtlasStore(path.join(tmpRoot, 'atlas.db'));
+  t.after(() => fs.rm(tmpRoot, { recursive: true, force: true }));
+  try {
+    await atlas.initialize();
+  } catch (err) {
+    if ((err?.message || String(err)).includes('NODE_MODULE_VERSION')) {
+      t.skip('better-sqlite3 native module is built for a different Node ABI in this runner');
+      return;
+    }
+    throw err;
+  }
+  t.after(() => atlas.close());
+
+  atlas.beginOverwindCardProjectionRebuild();
+  atlas.appendOverwindCardProjectionBatch([
+    { card_id: 'partial-a', card: { title: 'Partial A', card_type: 'fixture' } },
+    { card_id: 'partial-b', card: { title: 'Partial B', card_type: 'fixture' } },
+  ]);
+  assert.equal(atlas.getOverwindCardProjectionStatus().truthState, 'rebuilding');
+  assert.equal(atlas.getOverwindCardProjectionStatus().count, 2);
+
+  assert.deepEqual(atlas.recoverInterruptedOverwindCardProjectionRebuild(), { recovered: true, discarded: 2 });
+  assert.deepEqual(atlas.getOverwindCardProjectionStatus(), {
+    count: 0,
+    cursor: 0,
+    truthState: 'local-stale',
+    syncedAt: '',
+    source: 'overwind-card-plane',
+  });
+  assert.deepEqual(atlas.recoverInterruptedOverwindCardProjectionRebuild(), { recovered: false, discarded: 0 });
+});

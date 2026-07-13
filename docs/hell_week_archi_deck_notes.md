@@ -57,7 +57,7 @@ A Complete Card is a sovereign, multifaceted digital asset that includes:
     *   Discoverable via a single DID that unspools the entire lineage.
 
 ## UI Requirements for the Pipeline
-The UI must be "Astros" style (Atmospheric, Sci-Fi, Terminal-like, Robust, Organized, Smooth) and support:
+The UI must be "Hapa Neoblade" style (Atmospheric, Sci-Fi, Terminal-like, Robust, Organized, Smooth) and support:
 *   **Pipeline Tracking**: Dedicated views for Leo, Thor, and Conviction.
     *   **Animation**: Icons (e.g., Cat for Thor) moving through a "Track" of steps.
     *   **Visuals**: Futuristic, Gacha/RPG aesthetic.
@@ -113,7 +113,7 @@ The UI must be "Astros" style (Atmospheric, Sci-Fi, Terminal-like, Robust, Organ
     *   **Structure**: The `dev_journal` approach (append-only log) can be adapted for the pipeline log.
     *   **Verification**: Each step of the pipeline (Leo's summary, Thor's chunks) should be signed and appended to the log, creating a "Proof of Process."
 
-### 4. UI/UX Patterns (The "Astros" Aesthetic)
+### 4. UI/UX Patterns (The "Hapa Neoblade" Aesthetic)
 **Relevance**: Tracking pipeline progress.
 **Finding**: "Game UI" patterns (RPG/Gacha) are best for this.
 *   **Visual Metaphor**: A "Production Line" or "Forge."

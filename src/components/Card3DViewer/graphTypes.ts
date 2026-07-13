@@ -66,38 +66,177 @@ export interface CardGraphData {
     focusedNodeId: string;
 }
 
-// Extract graph nodes and edges from a CardData object
-export function extractGraphFromCard(card: any): { nodes: GraphNode[]; edges: GraphEdge[] } {
-    const nodes: GraphNode[] = [];
-    const edges: GraphEdge[] = [];
-    
-    const cardId = card.cardId;
-    const rec = card.cardRecord || {};
-    
-    // 1. Create main card node
-    const cardNode: GraphNode = {
+export type NexusNodeKind =
+    | 'card'
+    | 'artifact'
+    | 'media'
+    | 'summary'
+    | 'transcript'
+    | 'keyterm'
+    | 'wiki';
+
+export type NexusEdgeType =
+    | 'lineage'
+    | 'sibling'
+    | 'generated'
+    | 'derived_from'
+    | 'references'
+    | 'contains';
+
+export interface NexusGraphNode {
+    id: string;
+    kind: NexusNodeKind;
+    label: string;
+    cardId?: string;
+    componentType?: NodeType;
+    stableKey: string;
+    provenance: string[];
+    thumbnailUrl?: string;
+    tier?: string;
+    color?: string;
+    size?: number;
+    localPath?: string;
+    text?: string;
+    index?: number;
+    isHero?: boolean;
+    createdAt?: string;
+    provider?: string;
+    mimeType?: string;
+}
+
+export interface NexusGraphEdge {
+    id: string;
+    sourceId: string;
+    targetId: string;
+    type: NexusEdgeType;
+    label?: string;
+    confidence: number;
+    provenance: string[];
+}
+
+export interface NexusGraph {
+    nodes: NexusGraphNode[];
+    edges: NexusGraphEdge[];
+    focusedNodeId?: string;
+}
+
+type NexusGraphAccumulator = {
+    nodes: Map<string, NexusGraphNode>;
+    edges: Map<string, NexusGraphEdge>;
+};
+
+const createNexusGraphAccumulator = (): NexusGraphAccumulator => ({
+    nodes: new Map(),
+    edges: new Map(),
+});
+
+const addNexusNode = (acc: NexusGraphAccumulator, node: NexusGraphNode) => {
+    if (!node.id || acc.nodes.has(node.id)) return;
+    acc.nodes.set(node.id, node);
+};
+
+const addNexusEdge = (acc: NexusGraphAccumulator, edge: NexusGraphEdge) => {
+    if (!edge.id || !edge.sourceId || !edge.targetId || acc.edges.has(edge.id)) return;
+    acc.edges.set(edge.id, edge);
+};
+
+const finishNexusGraph = (acc: NexusGraphAccumulator, focusedNodeId?: string): NexusGraph => ({
+    nodes: Array.from(acc.nodes.values()),
+    edges: Array.from(acc.edges.values()),
+    focusedNodeId,
+});
+
+const cardNodeFromCard = (card: any): NexusGraphNode => {
+    const cardId = String(card?.cardId || card?.id || '');
+    return {
         id: cardId,
-        type: 'card',
-        label: card.name || 'Untitled',
-        cardId: cardId,
+        kind: 'card',
+        label: card?.name || card?.title || 'Untitled',
+        cardId,
+        stableKey: `card:${cardId}`,
+        provenance: ['card-index-entry'],
         tier: calculateSimpleTier(card),
-        size: 1.0,
+        size: 1,
         thumbnailUrl: getCardThumbnail(card),
+        createdAt: card?.createdAt || card?.cardRecord?.createdAt,
     };
-    nodes.push(cardNode);
-    
-    // 2. Extract images from imageSet
+};
+
+const containsEdge = (cardId: string, componentId: string, label?: string): NexusGraphEdge => ({
+    id: `${cardId}->${componentId}:contains`,
+    sourceId: cardId,
+    targetId: componentId,
+    type: 'contains',
+    label,
+    confidence: 1,
+    provenance: ['card-record-component'],
+});
+
+const derivedFromEdge = (sourceId: string, targetId: string): NexusGraphEdge => ({
+    id: `${sourceId}->${targetId}:derived_from`,
+    sourceId,
+    targetId,
+    type: 'derived_from',
+    confidence: 0.85,
+    provenance: ['inferred-media-derivation'],
+});
+
+const lineageEdge = (parentId: string, childId: string): NexusGraphEdge => ({
+    id: `${parentId}->${childId}:lineage`,
+    sourceId: parentId,
+    targetId: childId,
+    type: 'lineage',
+    confidence: 1,
+    provenance: ['card-parent-link'],
+});
+
+const siblingEdge = (sourceId: string, targetId: string): NexusGraphEdge => ({
+    id: `${sourceId}->${targetId}:sibling`,
+    sourceId,
+    targetId,
+    type: 'sibling',
+    confidence: 0.7,
+    provenance: ['shared-parent-inference'],
+});
+
+const generatedEdge = (sourceId: string, targetId: string): NexusGraphEdge => ({
+    id: `${sourceId}->${targetId}:generated`,
+    sourceId,
+    targetId,
+    type: 'generated',
+    confidence: 0.8,
+    provenance: ['generated-from-card-link'],
+});
+
+const referenceEdge = (sourceId: string, targetId: string, label?: string): NexusGraphEdge => ({
+    id: `${sourceId}->${targetId}:references`,
+    sourceId,
+    targetId,
+    type: 'references',
+    label,
+    confidence: 0.75,
+    provenance: ['card-reference'],
+});
+
+const addCardComponentsToNexusGraph = (acc: NexusGraphAccumulator, card: any) => {
+    const cardId = String(card?.cardId || card?.id || '');
+    if (!cardId) return;
+
+    const rec = card.cardRecord || {};
     const imageSet = rec.imageSet || {};
-    const images = imageSet.images || [];
+    const images = Array.isArray(imageSet.images) ? imageSet.images : [];
     const heroIndex = imageSet.heroIndex || 0;
-    
+
     images.forEach((img: any, i: number) => {
-        const imgId = `${cardId}:image:${i}`;
-        nodes.push({
-            id: imgId,
-            type: 'image',
+        const id = `${cardId}:image:${i}`;
+        addNexusNode(acc, {
+            id,
+            kind: 'media',
+            componentType: 'image',
             label: `Image ${i + 1}`,
-            cardId: cardId,
+            cardId,
+            stableKey: `card:${cardId}:image:${i}`,
+            provenance: ['card-record-imageSet'],
             localPath: img.localPath,
             thumbnailUrl: img.localPath ? `file://${img.localPath}` : undefined,
             index: i,
@@ -107,233 +246,295 @@ export function extractGraphFromCard(card: any): { nodes: GraphNode[]; edges: Gr
             createdAt: img.generatedAt,
             mimeType: img.mimeType,
         });
-        
-        edges.push({
-            id: `${cardId}→image:${i}`,
-            fromId: cardId,
-            toId: imgId,
-            type: 'card-component',
-            label: i === heroIndex ? 'hero' : undefined,
-        });
+        addNexusEdge(acc, containsEdge(cardId, id, i === heroIndex ? 'hero' : undefined));
     });
-    
-    // 3. Extract video
+
     if (rec.video?.localPath) {
-        const videoId = `${cardId}:video`;
-        nodes.push({
-            id: videoId,
-            type: 'video',
+        const id = `${cardId}:video`;
+        addNexusNode(acc, {
+            id,
+            kind: 'media',
+            componentType: 'video',
             label: 'Video',
-            cardId: cardId,
+            cardId,
+            stableKey: `card:${cardId}:video`,
+            provenance: ['card-record-video'],
             localPath: rec.video.localPath,
             thumbnailUrl: rec.video.thumbnail,
             size: 0.7,
             color: '#a855f7',
             mimeType: rec.video.mimeType,
         });
-        
-        edges.push({
-            id: `${cardId}→video`,
-            fromId: cardId,
-            toId: videoId,
-            type: 'card-component',
-        });
-        
-        // If video was derived from images, add those edges
-        if (images.length > 0) {
-            images.forEach((_: any, i: number) => {
-                edges.push({
-                    id: `image:${i}→video`,
-                    fromId: `${cardId}:image:${i}`,
-                    toId: videoId,
-                    type: 'derived-from',
-                });
-            });
-        }
+        addNexusEdge(acc, containsEdge(cardId, id));
+        images.forEach((_img: any, i: number) => addNexusEdge(acc, derivedFromEdge(`${cardId}:image:${i}`, id)));
     }
-    
-    // 4. Extract audio
+
     if (rec.audio?.localPath) {
-        const audioId = `${cardId}:audio`;
-        nodes.push({
-            id: audioId,
-            type: 'audio',
+        const id = `${cardId}:audio`;
+        addNexusNode(acc, {
+            id,
+            kind: 'media',
+            componentType: 'audio',
             label: 'Audio',
-            cardId: cardId,
+            cardId,
+            stableKey: `card:${cardId}:audio`,
+            provenance: ['card-record-audio'],
             localPath: rec.audio.localPath,
             size: 0.6,
             color: '#f59e0b',
             mimeType: rec.audio.mimeType,
         });
-        
-        edges.push({
-            id: `${cardId}→audio`,
-            fromId: cardId,
-            toId: audioId,
-            type: 'card-component',
-        });
+        addNexusEdge(acc, containsEdge(cardId, id));
     }
-    
-    // 5. Extract transcripts
+
     const transcripts = rec.transcripts || rec.wormhole?.transcripts || [];
     transcripts.forEach((t: any, i: number) => {
-        const tId = `${cardId}:transcript:${i}`;
-        nodes.push({
-            id: tId,
-            type: 'transcript',
-            label: `Transcript`,
-            cardId: cardId,
+        const id = `${cardId}:transcript:${i}`;
+        addNexusNode(acc, {
+            id,
+            kind: 'transcript',
+            componentType: 'transcript',
+            label: 'Transcript',
+            cardId,
+            stableKey: `card:${cardId}:transcript:${i}`,
+            provenance: ['card-record-transcript'],
             text: t.text?.substring(0, 100),
             size: 0.5,
             color: '#10b981',
             createdAt: t.createdAt,
             provider: t.provider,
         });
-        
-        edges.push({
-            id: `${cardId}→transcript:${i}`,
-            fromId: cardId,
-            toId: tId,
-            type: 'card-component',
-        });
+        addNexusEdge(acc, containsEdge(cardId, id));
     });
-    
-    // 6. Extract summaries
+
     const summaries = rec.summaries || rec.wormhole?.summaries || [];
     summaries.forEach((s: any, i: number) => {
-        const sId = `${cardId}:summary:${i}`;
-        nodes.push({
-            id: sId,
-            type: 'summary',
+        const id = `${cardId}:summary:${i}`;
+        addNexusNode(acc, {
+            id,
+            kind: 'summary',
+            componentType: 'summary',
             label: `${s.kind || 'Summary'}`,
-            cardId: cardId,
+            cardId,
+            stableKey: `card:${cardId}:summary:${i}`,
+            provenance: ['card-record-summary'],
             text: s.text?.substring(0, 100),
             size: 0.5,
             color: '#3b82f6',
             createdAt: s.createdAt,
             provider: s.provider,
         });
-        
-        edges.push({
-            id: `${cardId}→summary:${i}`,
-            fromId: cardId,
-            toId: sId,
-            type: 'card-component',
-        });
+        addNexusEdge(acc, containsEdge(cardId, id));
     });
-    
-    // 7. Extract key terms
+
     const keyTerms = rec.keyTerms || rec.wormhole?.keyTerms || [];
     keyTerms.slice(0, 8).forEach((kt: any, i: number) => {
-        const ktId = `${cardId}:keyterm:${i}`;
-        const term = typeof kt === 'string' ? kt : kt.term;
-        nodes.push({
-            id: ktId,
-            type: 'keyterm',
+        const term = typeof kt === 'string' ? kt : kt.term || kt.name;
+        const id = `${cardId}:keyterm:${i}`;
+        addNexusNode(acc, {
+            id,
+            kind: 'keyterm',
+            componentType: 'keyterm',
             label: term || `Term ${i + 1}`,
-            cardId: cardId,
+            cardId,
+            stableKey: `card:${cardId}:keyterm:${i}`,
+            provenance: ['card-record-keyterm'],
             size: 0.4,
             color: '#ec4899',
         });
-        
-        edges.push({
-            id: `${cardId}→keyterm:${i}`,
-            fromId: cardId,
-            toId: ktId,
-            type: 'card-component',
-        });
+        addNexusEdge(acc, containsEdge(cardId, id));
     });
-    
-    // 8. Text content origin (if this card has a text source)
+
     if (rec.text || rec.content || card.mediaKind === 'text' || card.mediaKind === 'document') {
-        const textId = `${cardId}:text`;
-        nodes.push({
-            id: textId,
-            type: 'text',
+        const id = `${cardId}:text`;
+        addNexusNode(acc, {
+            id,
+            kind: 'artifact',
+            componentType: 'text',
             label: 'Source Text',
-            cardId: cardId,
+            cardId,
+            stableKey: `card:${cardId}:text`,
+            provenance: ['card-record-text'],
             text: (rec.text || rec.content || '').substring(0, 100),
             size: 0.5,
             color: '#64748b',
             localPath: rec.textFile?.localPath,
         });
-        
-        edges.push({
-            id: `${cardId}→text`,
-            fromId: cardId,
-            toId: textId,
-            type: 'card-component',
+        addNexusEdge(acc, containsEdge(cardId, id));
+    }
+
+    const wikiRefs = [
+        ...(Array.isArray(rec.wikiEntries) ? rec.wikiEntries : []),
+        ...(Array.isArray(rec.wiki?.entries) ? rec.wiki.entries : []),
+        ...(Array.isArray(rec.wormhole?.wikiEntries) ? rec.wormhole.wikiEntries : []),
+    ];
+
+    wikiRefs.slice(0, 16).forEach((ref: any, i: number) => {
+        const rawLabel = typeof ref === 'string' ? ref : ref.title || ref.term || ref.label || ref.id;
+        const label = String(rawLabel || `Wiki ${i + 1}`);
+        const id = `${cardId}:wiki:${encodeURIComponent(label).slice(0, 80)}`;
+        addNexusNode(acc, {
+            id,
+            kind: 'wiki',
+            componentType: 'wiki',
+            label,
+            cardId,
+            stableKey: `card:${cardId}:wiki:${label}`,
+            provenance: ['card-record-wiki-reference'],
+            size: 0.45,
+            color: '#14b8a6',
+            text: typeof ref === 'object' ? ref.summary || ref.text : undefined,
+        });
+        addNexusEdge(acc, referenceEdge(cardId, id, 'wiki'));
+    });
+};
+
+export function buildNexusGraphFromCards(
+    cards: any[],
+    options: { focusedCardId?: string; includeComponentsForAllCards?: boolean } = {},
+): NexusGraph {
+    const acc = createNexusGraphAccumulator();
+    const focusedCardId = options.focusedCardId || cards[0]?.cardId;
+
+    for (const card of cards) {
+        if (!card?.cardId) continue;
+        addNexusNode(acc, cardNodeFromCard(card));
+        if (options.includeComponentsForAllCards || card.cardId === focusedCardId) {
+            addCardComponentsToNexusGraph(acc, card);
+        }
+    }
+
+    const byId = new Map(cards.filter((card) => card?.cardId).map((card) => [card.cardId, card]));
+    const siblingsByParent = new Map<string, string[]>();
+    for (const card of cards) {
+        const cardId = String(card?.cardId || '');
+        if (!cardId) continue;
+        const rec = card.cardRecord || {};
+        const parentId = rec.parentCardId || rec.parentId || card.parentCardId;
+        if (parentId && byId.has(parentId)) {
+            addNexusEdge(acc, lineageEdge(parentId, cardId));
+            const siblings = siblingsByParent.get(parentId) || [];
+            siblings.push(cardId);
+            siblingsByParent.set(parentId, siblings);
+        }
+
+        const generatedFromCardId = rec.generatedFromCardId || rec.generatedFromId || rec.sourceCardId;
+        if (generatedFromCardId && byId.has(generatedFromCardId)) {
+            addNexusEdge(acc, generatedEdge(generatedFromCardId, cardId));
+        }
+
+        const referenceCardIds = [
+            ...(Array.isArray(rec.referenceCardIds) ? rec.referenceCardIds : []),
+            ...(Array.isArray(rec.referencesCardIds) ? rec.referencesCardIds : []),
+            ...(Array.isArray(rec.relatedCardIds) ? rec.relatedCardIds : []),
+        ];
+        referenceCardIds.forEach((targetId: string) => {
+            if (targetId && byId.has(targetId)) addNexusEdge(acc, referenceEdge(cardId, targetId, 'card'));
+        });
+
+        const childIds = new Set<string>([
+            ...(Array.isArray(rec.childCardIds) ? rec.childCardIds : []),
+            ...(Array.isArray(rec.children) ? rec.children.map((child: any) => child?.cardId).filter(Boolean) : []),
+        ]);
+        childIds.forEach((childId) => {
+            if (byId.has(childId)) addNexusEdge(acc, lineageEdge(cardId, childId));
         });
     }
-    
-    return { nodes, edges };
+
+    siblingsByParent.forEach((siblings) => {
+        for (let i = 1; i < siblings.length; i += 1) {
+            addNexusEdge(acc, siblingEdge(siblings[i - 1], siblings[i]));
+        }
+    });
+
+    return finishNexusGraph(acc, focusedCardId);
+}
+
+export function buildFocusedNexusGraph(cards: any[], focusedCardId: string): NexusGraph {
+    const focused = cards.find((card) => card?.cardId === focusedCardId);
+    if (!focused) return buildNexusGraphFromCards([], { focusedCardId });
+
+    const rec = focused.cardRecord || {};
+    const relatedIds = new Set<string>([focusedCardId]);
+    const parentId = rec.parentCardId || rec.parentId || focused.parentCardId;
+    if (parentId) relatedIds.add(parentId);
+
+    cards.forEach((card) => {
+        if (card?.cardRecord?.parentCardId === focusedCardId || card?.parentCardId === focusedCardId) {
+            relatedIds.add(card.cardId);
+        }
+    });
+    (Array.isArray(rec.childCardIds) ? rec.childCardIds : []).forEach((id: string) => relatedIds.add(id));
+    (Array.isArray(rec.children) ? rec.children : []).forEach((child: any) => {
+        if (child?.cardId) relatedIds.add(child.cardId);
+    });
+
+    const scopedCards = cards.filter((card) => card?.cardId && relatedIds.has(card.cardId));
+    return buildNexusGraphFromCards(scopedCards, { focusedCardId });
+}
+
+const legacyNodeType = (node: NexusGraphNode): NodeType => {
+    if (node.kind === 'card') return 'card';
+    if (node.componentType) return node.componentType;
+    if (node.kind === 'media') return 'image';
+    if (node.kind === 'artifact') return 'text';
+    return node.kind;
+};
+
+const legacyEdgeType = (edge: NexusGraphEdge): EdgeType => {
+    if (edge.type === 'lineage') return 'parent-child';
+    if (edge.type === 'sibling') return 'sibling';
+    if (edge.type === 'generated') return 'generated';
+    if (edge.type === 'contains') return 'card-component';
+    if (edge.type === 'derived_from') return 'derived-from';
+    return 'reference';
+};
+
+export function toLegacyGraphData(graph: NexusGraph): { nodes: GraphNode[]; edges: GraphEdge[] } {
+    return {
+        nodes: graph.nodes.map((node) => ({
+            id: node.id,
+            type: legacyNodeType(node),
+            label: node.label,
+            cardId: node.cardId,
+            thumbnailUrl: node.thumbnailUrl,
+            tier: node.tier,
+            color: node.color,
+            size: node.size,
+            localPath: node.localPath,
+            text: node.text,
+            index: node.index,
+            isHero: node.isHero,
+            createdAt: node.createdAt,
+            provider: node.provider,
+            mimeType: node.mimeType,
+        })),
+        edges: graph.edges.map((edge) => ({
+            id: edge.id,
+            fromId: edge.sourceId,
+            toId: edge.targetId,
+            type: legacyEdgeType(edge),
+            label: edge.label,
+        })),
+    };
+}
+
+// Extract graph nodes and edges from a CardData object
+export function extractGraphFromCard(card: any): { nodes: GraphNode[]; edges: GraphEdge[] } {
+    return toLegacyGraphData(buildNexusGraphFromCards([card], {
+        focusedCardId: card?.cardId,
+        includeComponentsForAllCards: true,
+    }));
 }
 
 // Add parent-child relationships between cards
 export function addCardRelationships(
     allCards: any[],
     cardId: string,
-    existingNodes: GraphNode[],
-    existingEdges: GraphEdge[]
+    _existingNodes: GraphNode[],
+    _existingEdges: GraphEdge[]
 ): { nodes: GraphNode[]; edges: GraphEdge[] } {
-    const nodes = [...existingNodes];
-    const edges = [...existingEdges];
-    const nodeIds = new Set(nodes.map(n => n.id));
-    
-    const card = allCards.find(c => c.cardId === cardId);
-    if (!card) return { nodes, edges };
-    
-    const rec = card.cardRecord || {};
-    
-    // Parent relationship
-    const parentId = rec.parentCardId || card.parentCardId;
-    if (parentId) {
-        const parentCard = allCards.find(c => c.cardId === parentId);
-        if (parentCard && !nodeIds.has(parentId)) {
-            const { nodes: parentNodes } = extractGraphFromCard(parentCard);
-            // Only add the card node, not all components
-            const parentNode = parentNodes.find(n => n.type === 'card');
-            if (parentNode) {
-                nodes.push(parentNode);
-                nodeIds.add(parentId);
-            }
-        }
-        
-        if (nodeIds.has(parentId)) {
-            edges.push({
-                id: `${parentId}→${cardId}:parent`,
-                fromId: parentId,
-                toId: cardId,
-                type: 'parent-child',
-            });
-        }
-    }
-    
-    // Child relationships
-    const children = allCards.filter(c => 
-        c.cardRecord?.parentCardId === cardId || 
-        c.parentCardId === cardId
-    );
-    
-    children.forEach(child => {
-        if (!nodeIds.has(child.cardId)) {
-            const { nodes: childNodes } = extractGraphFromCard(child);
-            const childNode = childNodes.find(n => n.type === 'card');
-            if (childNode) {
-                nodes.push(childNode);
-                nodeIds.add(child.cardId);
-            }
-        }
-        
-        edges.push({
-            id: `${cardId}→${child.cardId}:child`,
-            fromId: cardId,
-            toId: child.cardId,
-            type: 'parent-child',
-        });
-    });
-    
-    return { nodes, edges };
+    return toLegacyGraphData(buildFocusedNexusGraph(allCards, cardId));
 }
 
 // Helper functions

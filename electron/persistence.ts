@@ -111,6 +111,13 @@ const pickString = (...values: any[]): string | undefined => {
   return undefined;
 };
 
+const pickArray = (...values: any[]): any[] | undefined => {
+  for (const value of values) {
+    if (Array.isArray(value) && value.length > 0) return value;
+  }
+  return undefined;
+};
+
 const inferMediaKindFromValue = (value: any): string | undefined => {
   const raw = pickString(value);
   if (!raw) return undefined;
@@ -155,9 +162,18 @@ const getDirectMediaLocalPath = (entry: any): string | undefined => {
 export function buildCardIndexProjectionMetadata(entry: any, fallbackId?: string): Record<string, unknown> {
   const id = pickString(entry?.cardId, entry?.id, entry?.coreName, fallbackId) || '';
   const cardRecord = entry?.cardRecord;
+  const cardData = entry?.cardData || entry?.card_data || cardRecord?.cardData || cardRecord?.card_data || {};
   const children = Array.isArray(cardRecord?.children) ? cardRecord.children : [];
   const imageChild = children.find((child: any) => pickString(child?.thumbnail, child?.imageUrl, child?.imagePath, child?.localPath));
   const videoChild = children.find((child: any) => pickString(child?.videoPath, child?.localPath, child?.mediaLocalPath));
+  const imageSet = entry?.imageSet || cardRecord?.imageSet || cardData?.imageSet || {};
+  const imageSetImages = Array.isArray(imageSet?.images) ? imageSet.images : [];
+  const skills = pickArray(entry?.skills, cardData?.skills, cardRecord?.skills);
+  const lore = pickString(entry?.lore, cardData?.lore, cardRecord?.lore);
+  const facetMetadata =
+    entry?.masterFacetMetadata && typeof entry.masterFacetMetadata === 'object'
+      ? entry.masterFacetMetadata
+      : {};
 
   const directMediaKind = getDirectMediaKind(entry);
   const directMediaLocalPath = getDirectMediaLocalPath(entry);
@@ -198,22 +214,71 @@ export function buildCardIndexProjectionMetadata(entry: any, fallbackId?: string
     },
   ].find((candidate) => !!candidate.path);
 
-	  return {
-	    coreName: pickString(entry?.coreName, id),
+  const imageCount = imageSetImages.length + (imageChild ? 1 : 0);
+  const hasImages =
+    directMediaKind === 'image' ||
+    representativeMediaCandidate?.kind === 'image' ||
+    imageCount > 0 ||
+    !!representativeThumbnail ||
+    !!pickString(cardData?.image?.localPath, cardData?.image?.imageUrl, cardData?.image?.url);
+
+		  return {
+		    coreName: pickString(entry?.coreName, id),
 	    coreKey: pickString(entry?.coreKey),
 	    coreDiscoveryKey: pickString(entry?.coreDiscoveryKey),
+	    masterCardId: pickString(entry?.masterCardId, facetMetadata?.masterCardId),
+	    stableKey: pickString(entry?.stableKey, facetMetadata?.stableKey),
+	    typeId: pickString(entry?.typeId, entry?.masterTypeId, facetMetadata?.typeId),
+	    typeName: pickString(entry?.typeName, entry?.masterTypeName, facetMetadata?.typeName),
+	    rawTypeLabels: pickArray(entry?.rawTypeLabels, facetMetadata?.rawTypeLabels),
+	    sourceGroups: pickArray(entry?.sourceGroups, facetMetadata?.sourceGroups),
+	    sourceRefs: pickArray(entry?.sourceRefs, facetMetadata?.sourceRefs),
+	    tags: pickArray(entry?.tags, entry?.keyTerms, facetMetadata?.tags),
+	    schemaVersions: pickArray(entry?.schemaVersions, facetMetadata?.schemaVersions),
+	    schemaVersion: pickString(entry?.schemaVersion),
+	    qualityGrade: pickString(entry?.qualityGrade, entry?.grade, facetMetadata?.qualityGrade),
+	    qualityRank:
+	      typeof entry?.qualityRank === 'number'
+	        ? entry.qualityRank
+	        : typeof facetMetadata?.qualityRank === 'number'
+	          ? facetMetadata.qualityRank
+	          : undefined,
+	    validationState: pickString(entry?.validationState, facetMetadata?.validationState),
+	    media: entry?.media && typeof entry.media === 'object' ? entry.media : undefined,
+	    mediaCounts:
+	      entry?.mediaCounts && typeof entry.mediaCounts === 'object'
+	        ? entry.mediaCounts
+	        : facetMetadata?.mediaCounts && typeof facetMetadata.mediaCounts === 'object'
+	          ? facetMetadata.mediaCounts
+	          : undefined,
+	    relationships:
+	      entry?.relationships && typeof entry.relationships === 'object'
+	        ? entry.relationships
+	        : undefined,
+	    relationshipCounts:
+	      entry?.relationshipCounts && typeof entry.relationshipCounts === 'object'
+	        ? entry.relationshipCounts
+	        : facetMetadata?.relationshipCounts && typeof facetMetadata.relationshipCounts === 'object'
+	          ? facetMetadata.relationshipCounts
+	          : undefined,
+	    searchText: pickString(entry?.searchText, facetMetadata?.searchText),
 	    provider: pickString(entry?.provider),
 	    model: pickString(entry?.model),
 	    thumbnail: pickString(entry?.thumbnail, representativeThumbnail),
 	    mediaLocalPath: directMediaLocalPath,
 	    parentCardId: pickString(entry?.parentCardId, cardRecord?.parentCardId),
 	    mediaKind: directMediaKind,
-	    name: pickString(entry?.name, cardRecord?.name, cardRecord?.title, cardRecord?.cardData?.name),
-	    createdAt: pickString(entry?.createdAt, cardRecord?.createdAt),
-	    updatedAt: pickString(entry?.updatedAt, cardRecord?.updatedAt),
-	    representativeThumbnail,
-	    representativeMediaLocalPath: representativeMediaCandidate?.path,
-	    representativeMediaKind: representativeMediaCandidate?.kind,
+		    name: pickString(entry?.name, cardRecord?.name, cardRecord?.title, cardRecord?.cardData?.name),
+		    createdAt: pickString(entry?.createdAt, cardRecord?.createdAt),
+		    updatedAt: pickString(entry?.updatedAt, cardRecord?.updatedAt),
+		    lore,
+		    skills,
+		    imageCount,
+		    hasImages,
+		    mediaPrompts: entry?.mediaPrompts && typeof entry.mediaPrompts === 'object' ? entry.mediaPrompts : undefined,
+		    representativeThumbnail,
+		    representativeMediaLocalPath: representativeMediaCandidate?.path,
+		    representativeMediaKind: representativeMediaCandidate?.kind,
 	    memberOfSets: Array.isArray(entry?.memberOfSets) ? entry.memberOfSets : undefined,
 	    containedCards: Array.isArray(entry?.containedCards) ? entry.containedCards : undefined,
 	    containedCardCount:

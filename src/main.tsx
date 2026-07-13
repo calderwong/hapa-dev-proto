@@ -1,35 +1,39 @@
-// Astro components are now loaded in index.html BEFORE this script runs
-// See docs/TROUBLESHOOT_STENCIL_REACT.md for details
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary'
-
-// Wait for Astro to be ready (set by index.html)
-function waitForAstro(): Promise<void> {
-  return new Promise((resolve) => {
-    if ((window as any).__ASTRO_READY__) {
-      console.log('[main] Astro already ready');
-      resolve();
-      return;
-    }
-    
-    const check = () => {
-      if ((window as any).__ASTRO_READY__) {
-        console.log('[main] Astro became ready');
-        resolve();
-      } else {
-        requestAnimationFrame(check);
-      }
-    };
-    check();
-  });
-}
+import { setupAstro } from './astro/setupAstro'
+import { OvercardProvider } from '@hapa/overcard/react'
+import '@hapa/overcard/styles.css'
+import {
+  blockedBridgeStartupStatus,
+  canonicalOvercardAdapter,
+  configureDevProtoOvercardAdapter,
+} from './overcard/canonicalAdapter'
+import { DevProtoOvercardMigration } from './overcard/devProtoMigration'
+import SystemStatusBar from './components/SystemStatusBar'
+import { devProtoOvercardRenderers } from './overcard/renderers'
 
 async function init() {
   try {
-    console.log('[main] Waiting for Astro...');
-    await waitForAstro();
+    const startupStatusReader = window.electronAPI?.overcardGetStartupStatus;
+    if (typeof startupStatusReader === 'function') {
+      try {
+        const startupStatus = await startupStatusReader();
+        const credentialReader = window.electronAPI?.overcardGetOpaqueRendererCredential;
+        const opaqueRendererCredential = startupStatus.allowed && typeof credentialReader === 'function'
+          ? await credentialReader()
+          : null;
+        configureDevProtoOvercardAdapter(startupStatus, {
+          token: opaqueRendererCredential || undefined,
+        });
+      } catch (error) {
+        configureDevProtoOvercardAdapter(blockedBridgeStartupStatus(
+          `Dev Proto could not verify Shared Hand startup safety: ${error instanceof Error ? error.message : String(error)}`,
+        ));
+      }
+    }
+    await setupAstro();
     console.log('[main] Rendering React');
 
     // Tell Electron main process that the renderer is ready to be shown.
@@ -42,9 +46,21 @@ async function init() {
     }
     
     createRoot(document.getElementById('root')!).render(
-      <ErrorBoundary>
-        <App />
-      </ErrorBoundary>
+      <div className="grid h-full min-h-0 grid-rows-[28px_minmax(0,1fr)]" data-hapa-runtime-shell="true">
+        <SystemStatusBar />
+        <div className="min-h-0 overflow-hidden">
+          <OvercardProvider
+            adapter={canonicalOvercardAdapter}
+            renderers={devProtoOvercardRenderers}
+            theme={{ accent: '#22d3ee', surface: '#050a14', text: '#e6fbff' }}
+          >
+            <DevProtoOvercardMigration />
+            <ErrorBoundary>
+              <App />
+            </ErrorBoundary>
+          </OvercardProvider>
+        </div>
+      </div>
     );
   } catch (err) {
     console.error('[main] Failed to initialize:', err);

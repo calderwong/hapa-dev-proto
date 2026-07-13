@@ -1,3 +1,5 @@
+import type { CardLibraryFacetMetadata, MasterCardSourceRef } from './masterCardLibrary.ts';
+
 export interface CardIndexEntry {
   cardId: string;
   createdAt: string;
@@ -46,6 +48,31 @@ export interface CardIndexEntry {
   description?: string;
   rates?: any[];
   rateSummary?: any;
+
+  masterCardId?: string;
+  stableKey?: string;
+  masterTypeId?: string;
+  masterTypeName?: string;
+  rawTypeLabels?: string[];
+  sourceGroups?: string[];
+  sourceRefs?: MasterCardSourceRef[];
+  tags?: string[];
+  schemaVersions?: string[];
+  qualityGrade?: string;
+  qualityRank?: number;
+  validationState?: string;
+  mediaCounts?: {
+    imageCount: number;
+    videoCount: number;
+    audioCount: number;
+    assetCount: number;
+  };
+  relationshipCounts?: {
+    inboundCount: number;
+    outboundCount: number;
+  };
+  searchText?: string;
+  masterFacetMetadata?: CardLibraryFacetMetadata;
 
   [key: string]: any;
 }

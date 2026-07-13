@@ -16,6 +16,9 @@ type FormationHudProps = {
   updateItemPosition: (id: string, tx: number, ty: number) => void;
   itemCount: number;
   onRecenter: () => void;
+  onRecoverAll: () => void;
+  onReturnSelected: () => void;
+  onUndo: () => void;
 };
 
 const MODE_ORDER: Array<{ mode: OverlayFormationMode; label: string }> = [
@@ -95,6 +98,9 @@ export const FormationHud: React.FC<FormationHudProps> = ({
   updateItemPosition,
   itemCount,
   onRecenter,
+  onRecoverAll,
+  onReturnSelected,
+  onUndo,
 }) => {
   const selectedZ = selectedItemId ? Math.round(zOffsets[selectedItemId] ?? 0) : 0;
 
@@ -815,6 +821,35 @@ export const FormationHud: React.FC<FormationHudProps> = ({
           >
             O
           </button>
+
+          <ModeButton
+            variant="tool"
+            active={false}
+            label={hudCompact ? '↩' : 'RETURN'}
+            title="Return the selected card to its source surface"
+            onClick={onReturnSelected}
+            size={hudCompact ? 'compact' : 'normal'}
+            disabled={!selectedItemId}
+          />
+
+          <ModeButton
+            variant="tool"
+            active={false}
+            label={hudCompact ? 'U' : 'UNDO'}
+            title="Undo the last overlay return or removal"
+            onClick={onUndo}
+            size={hudCompact ? 'compact' : 'normal'}
+          />
+
+          <ModeButton
+            variant="tool"
+            active={false}
+            label={hudCompact ? 'ALL' : 'RECOVER ALL'}
+            title="Bring every overlay card back into the visible viewport"
+            onClick={onRecoverAll}
+            size={hudCompact ? 'compact' : 'normal'}
+            disabled={itemCount === 0}
+          />
           <button
             onClick={() => setOverlayLayout((v) => ({ ...v, mode: 'square' }))}
             className={`${hudCompact ? 'w-9 h-9' : 'w-10 h-10'} rounded-xl border text-[9px] font-bold uppercase tracking-[0.18em] transition-all ${

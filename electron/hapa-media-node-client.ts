@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { ChildProcess, spawn } from 'child_process';
+
 
 const normalizeToken = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
@@ -302,4 +304,147 @@ export const waitForHapaMediaNodeTask = async (
   }
 
   throw new Error(`Hapa Media Node task timed out after ${timeoutMs}ms`);
+};
+
+let hapaMediaNodeProcess: ChildProcess | null = null;
+let hapaMediaNodeLastError: string | undefined;
+let hapaMediaNodeStartPromise: Promise<void> | null = null;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export const getHapaMediaNodeProcess = () => hapaMediaNodeProcess;
+export const setHapaMediaNodeProcess = (proc: ChildProcess | null) => { hapaMediaNodeProcess = proc; };
+export const getHapaMediaNodeLastError = () => hapaMediaNodeLastError;
+export const setHapaMediaNodeLastError = (err: string | undefined) => { hapaMediaNodeLastError = err; };
+
+export const checkHapaMediaNodeHealth = async (): Promise<boolean> => {
+  const baseUrl = getHapaMediaNodeBaseUrl();
+  try {
+    const response = await fetch(`${baseUrl}/health`, { method: 'GET' });
+    if (!response.ok) return false;
+    const data = await response.json().catch(() => null);
+    return data?.ok === true;
+  } catch {
+    return false;
+  }
+};
+
+const getHapaMediaNodeLaunchConfigInternal = () => {
+  const baseUrl = getHapaMediaNodeBaseUrl();
+  const parsed = new URL(baseUrl);
+  const hostname = String(parsed.hostname || '').trim() || '127.0.0.1';
+  if (hostname !== '127.0.0.1' && hostname !== 'localhost') {
+    throw new Error(`Auto-launch only supports local Hapa Media Node hosts. Current host: ${hostname}`);
+  }
+
+  const installDir = path.join(os.homedir(), 'hapa-mlx-station');
+  const port = Number.parseInt(parsed.port || '8723', 10);
+  const safePort = Number.isFinite(port) && port > 0 ? port : 8723;
+  const token = getHapaMediaNodeToken();
+  const pythonCandidates = [
+    path.join(installDir, '.venv', 'bin', 'python3'),
+    path.join(installDir, '.venv', 'bin', 'python'),
+  ];
+  const pythonPath = pythonCandidates.find((candidate) => fs.existsSync(candidate)) || 'python3';
+
+  return {
+    installDir,
+    pythonPath,
+    host: hostname,
+    port: safePort,
+    token,
+  };
+};
+
+export const ensureHapaMediaNodeRunning = async (): Promise<void> => {
+  if (await checkHapaMediaNodeHealth()) return;
+  if (hapaMediaNodeStartPromise) {
+    await hapaMediaNodeStartPromise;
+    return;
+  }
+
+  hapaMediaNodeStartPromise = (async () => {
+    if (await checkHapaMediaNodeHealth()) return;
+
+    const launch = getHapaMediaNodeLaunchConfigInternal();
+    const moduleEntry = path.join(launch.installDir, 'hapa_media_node', '__main__.py');
+    if (!fs.existsSync(moduleEntry)) {
+      throw new Error(`Hapa Media Node install not found at ${launch.installDir}`);
+    }
+
+    if (!hapaMediaNodeProcess || hapaMediaNodeProcess.killed || hapaMediaNodeProcess.exitCode !== null) {
+      console.log('[HapaMedia] Auto-starting local Hapa Media Node', {
+        host: launch.host,
+        port: launch.port,
+        installDir: launch.installDir,
+        pythonPath: launch.pythonPath,
+      });
+
+      const child = spawn(
+        launch.pythonPath,
+        ['-m', 'hapa_media_node', 'serve', '--host', launch.host, '--port', String(launch.port), '--token', launch.token],
+        {
+          cwd: launch.installDir,
+          detached: false,
+          stdio: 'pipe',
+          env: {
+            ...process.env,
+            PYTHONUNBUFFERED: '1',
+            HAPA_MEDIA_NODE_HOST: launch.host,
+            HAPA_MEDIA_NODE_PORT: String(launch.port),
+            HAPA_MEDIA_NODE_TOKEN: launch.token,
+          },
+        },
+      );
+
+      hapaMediaNodeProcess = child;
+      hapaMediaNodeLastError = undefined;
+
+      if (child.stdout) {
+        child.stdout.on('data', (data) => {
+          console.log(`[HapaMedia]: ${data.toString().trim()}`);
+        });
+      }
+      if (child.stderr) {
+        child.stderr.on('data', (data) => {
+          console.error(`[HapaMedia Err]: ${data.toString().trim()}`);
+        });
+      }
+
+      child.on('exit', (code, signal) => {
+        hapaMediaNodeProcess = null;
+        hapaMediaNodeLastError =
+          code && code !== 0
+            ? `Hapa Media Node exited with code ${code}${signal ? ` (signal ${signal})` : ''}`
+            : hapaMediaNodeLastError;
+      });
+
+      child.on('error', (err) => {
+        hapaMediaNodeProcess = null;
+        hapaMediaNodeLastError = err.message;
+      });
+    }
+
+    const start = Date.now();
+    while (Date.now() - start < 60_000) {
+      if (await checkHapaMediaNodeHealth()) return;
+      if (hapaMediaNodeProcess && hapaMediaNodeProcess.exitCode !== null) break;
+      await sleep(750);
+    }
+  })();
+
+  try {
+    await hapaMediaNodeStartPromise;
+  } finally {
+    hapaMediaNodeStartPromise = null;
+  }
+};
+
+export const stopHapaMediaNode = async (): Promise<boolean> => {
+  if (hapaMediaNodeProcess && !hapaMediaNodeProcess.killed && hapaMediaNodeProcess.exitCode === null) {
+    hapaMediaNodeProcess.kill();
+    hapaMediaNodeProcess = null;
+    return true;
+  }
+  return false;
 };

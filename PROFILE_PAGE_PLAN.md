@@ -4,7 +4,7 @@
 Create a "Profile Page" accessible via the top-right profile icon. This page will serve as the user's identity hub within the Hapa Node ecosystem, managing their P2P identity, AI persona, and system data.
 
 ## Design Philosophy
-- **Astro UXDS First:** Use `rux-` components for all interactive elements.
+- **Hapa Neoblade First:** Use `rux-` components for all interactive elements.
 - **Cyberpunk/Sci-Fi Aesthetic:** Align with the "Hapa Node" / "Ops Terminal" theme (dark mode, neon accents, glassmorphism).
 - **Functional Density:** Provide real utility (stats, keys, data management) rather than just a placeholder.
 

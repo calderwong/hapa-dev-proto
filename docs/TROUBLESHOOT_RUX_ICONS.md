@@ -2,8 +2,14 @@
 
 ## Date: December 3, 2025
 
+## Current Status: Historical Note
+
+As of June 5, 2026, the app uses the Vite-bundled `src/astro/setupAstro.ts` path before React mounts. A browser smoke at `http://127.0.0.1:5173/#/` verified `window.__HAPA_ASTRO_UXDS__.ready === true`, 15 expected Astro custom elements registered, one `rux-global-status-bar`, and three global telemetry chips rendered through `AstroStatusChip` with `rux-status`.
+
+The sections below are retained as historical troubleshooting context for future icon or Stencil timing regressions.
+
 ## Problem Description
-After adding the 3D Card Viewer feature (with Three.js, React Three Fiber, and Zustand), the RUX (Astro UXDS) web components stopped rendering:
+After adding the 3D Card Viewer feature (with Three.js, React Three Fiber, and Zustand), the RUX (Hapa Neoblade) web components stopped rendering:
 - Sidebar icons are missing (Chat, Hapa's Forge, Card Library, etc.)
 - Top header bar (rux-global-status-bar) is not displaying
 - The rux-icon components render empty
@@ -28,7 +34,7 @@ setupAstro().then(() => {
 
 **Result**: The `$instanceValues$` error is GONE, but icons still don't appear.
 
-## Current State (Still Broken)
+## Historical State (Previously Broken)
 
 ### What Works
 - ✅ No more Stencil runtime errors in console

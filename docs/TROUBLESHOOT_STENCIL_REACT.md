@@ -1,9 +1,9 @@
-# Stencil + React Initialization Problem
+# Stencil + React Initialization Problem (Legacy Surfaces)
 
 ## Date: 2025-12-03
 
 ## The Problem
-Astro UXDS web components (built with Stencil.js) fail with:
+legacy AstroUXDS compatibility components (new work: Hapa Neoblade) (built with Stencil.js) fail with:
 ```
 TypeError: Cannot read properties of undefined (reading '$instanceValues$')
 ```
@@ -99,32 +99,48 @@ optimizeDeps: {
 - Check Stencil + Vite + React combinations
 - See if there's a known workaround
 
-## Current Fix Attempt (Dec 3, 2025)
+## Current Baseline (June 5, 2026)
 
-Loading Astro in index.html with top-level await BEFORE main.tsx runs:
+Astro registration is now centralized in `src/astro/setupAstro.ts` and called from `src/main.tsx` before React mounts:
 
-```html
-<script type="module">
-  import { defineCustomElements } from '/node_modules/@astrouxds/astro-web-components/loader/index.js';
-  await defineCustomElements(window);
-  window.__ASTRO_READY__ = true;
-</script>
+```ts
+await setupAstro();
+createRoot(document.getElementById('root')!).render(...);
 ```
 
-Then main.tsx waits for `window.__ASTRO_READY__` before rendering React.
+`index.html` only seeds `window.RUX_ICONS_PATH = '/icons/'`; it no longer imports directly from `/node_modules`.
 
-This ensures:
+This establishes:
 1. defineCustomElements runs BEFORE any React code
-2. All component lazy-loading completes before React renders
-3. No race condition between Stencil and React
+2. The loader is bundled through Vite rather than an HTML `/node_modules` path
+3. `window.__HAPA_ASTRO_UXDS__` records expected registered elements and missing elements for smoke tests
+4. React starts only after the registration result is recorded
+
+Registration is necessary for remaining legacy surfaces, but it is not proof that a custom element rendered correctly. In Electron, a registered or `hydrated` host can still have an empty shadow root and zero-size slotted children.
+
+## Runtime Header Containment (July 11, 2026)
+
+The app header exposed the failure mode directly: Electron created the `rux-global-status-bar` host, but its shadow content was empty and the controls placed inside it measured `0 × 0`. The renderer also reported Stencil internal-state errors involving `$hostElement$` and `$instanceValues$`. The header therefore appeared to have been removed even though its React children were still present in source.
+
+The runtime header is now native React/HTML at `[data-hapa-app-header="true"]`. It no longer depends on `rux-global-status-bar` or header-local `rux-icon` elements. This keeps the active Hand, CAM/PHONE ingress, operator mode, readouts, clock, and `/profile` ingress available even when a legacy Stencil component elsewhere fails to hydrate.
+
+Do not replace this header with a Stencil global-status host as a styling shortcut. If the header contract changes:
+
+1. Preserve or deliberately migrate `[data-hapa-app-header="true"]`.
+2. Update the live-card anchor query in `src/contexts/LiveCardsContext.tsx` in the same change.
+3. Keep the shell beneath the 28px system strip parent-sized with `h-full min-h-0`; do not restore `h-screen` inside that row.
+4. Verify the Hand, live-card controls, telemetry/readouts, and profile ingress all have non-zero geometry in Electron.
+
+When diagnosing a remaining AstroUXDS surface, check custom-element registration, shadow-root content, and rendered geometry separately. `customElements.get(...)` or a `hydrated` class confirms registration/lifecycle progress only; neither proves usable pixels are on screen.
 
 ## Next Steps
 
 1. ✅ Solution #1 attempted - ESM bundle via loader
 2. ✅ Solution #2 attempted - disabled StrictMode  
 3. ✅ Solution #5 attempted - hidden warmup elements
-4. **NEW** Solution #8 - Load in index.html with top-level await
-5. Long-term: Consider Solution #4 (official React wrappers)
+4. ✅ Solution #8 replaced - app now uses the Vite-bundled `setupAstro()` path instead of an `index.html` loader import
+5. ✅ The runtime header is contained as native React/HTML and no longer relies on Stencil hydration
+6. Long-term: consider official React wrappers if Astro publishes a maintained wrapper package compatible with this app
 
 ## Notes for Future Reference
 
@@ -134,3 +150,5 @@ This problem occurs when combining:
 - Vite dev server (HMR might also trigger)
 
 The timing between "custom element registered" and "component fully initialized" is the critical gap.
+
+For the current runtime-header ownership, shell-height, and overlay-placement contracts, see `docs/RUNTIME_HEALTH_AND_PERFORMANCE.md`.

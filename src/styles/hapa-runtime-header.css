@@ -1,0 +1,315 @@
+/* Hapa Dev Proto runtime header.
+   Native React/HTML composition deliberately avoids the legacy Stencil
+   global-status-bar so Hand, ingress, and runtime controls cannot disappear
+   behind a failed custom-element shadow root. */
+
+[data-hapa-app-header="true"] {
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.hapa-runtime-header {
+  --hr-accent: var(--hapa-neon-cyan);
+  container-type: inline-size;
+  position: relative;
+  z-index: 50;
+  flex: 0 0 auto;
+  display: grid;
+  min-width: 0;
+  grid-template-rows: minmax(92px, auto) minmax(46px, auto);
+  border: 0;
+  border-bottom: 1px solid var(--hapa-line-hot);
+  border-radius: 0;
+  background:
+    linear-gradient(100deg, color-mix(in srgb, var(--hapa-neon-cyan) 7%, transparent), transparent 42%),
+    linear-gradient(180deg, var(--hapa-bg-raised), color-mix(in srgb, var(--hapa-bg) 94%, black));
+  color: var(--hapa-ink);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+  isolation: isolate;
+}
+
+.hapa-runtime-header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--hapa-neon-cyan), var(--hapa-neon-violet), transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--hapa-neon-cyan) 42%, transparent);
+}
+
+.hapa-runtime-header__primary,
+.hapa-runtime-header__secondary {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.hapa-runtime-header__primary {
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--hapa-line);
+}
+
+.hapa-runtime-header__secondary {
+  gap: 10px;
+  padding: 4px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  background: color-mix(in srgb, var(--hapa-bg-deep) 58%, transparent);
+  scrollbar-width: thin;
+}
+
+.hapa-runtime-header__leading,
+.hapa-runtime-header__trailing,
+.hapa-runtime-header__telemetry,
+.hapa-runtime-header__mode {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.hapa-runtime-header__hand {
+  min-width: 132px;
+  flex: 1 1 auto;
+  overflow: visible;
+  padding: 2px 0;
+  scrollbar-width: thin;
+}
+
+.hapa-runtime-header__hand > * {
+  width: 100%;
+  min-width: 0;
+}
+
+.devproto-header-hand { display: flex; min-width: 0; width: 100%; align-items: center; gap: 6px; }
+.devproto-header-hand .hapa-overcard-hand.is-docked { flex: 1 1 auto; max-width: none; }
+.devproto-header-hand__connection { flex: 0 0 auto; }
+.devproto-overcard-entity { position: relative; display: grid; width: 100%; height: 100%; place-items: center; overflow: hidden; border-radius: 5px; }
+.devproto-overcard-entity img { width: 100%; height: 100%; object-fit: cover; }
+.devproto-overcard-entity em { position: absolute; right: 1px; bottom: 1px; left: 1px; overflow: hidden; background: rgba(2, 6, 23, .78); font-size: 8px; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+
+.hapa-runtime-header__button,
+.hapa-runtime-header__profile {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--hapa-line);
+  border-radius: var(--hapa-radius-control);
+  background: var(--hapa-glass);
+  color: var(--hapa-muted);
+  font: 700 10px var(--hapa-mono);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  transition:
+    color var(--hapa-t-hover) ease,
+    border-color var(--hapa-t-hover) ease,
+    background var(--hapa-t-hover) ease,
+    box-shadow var(--hapa-t-hover) ease,
+    transform var(--hapa-t-hover) var(--hapa-ease-out);
+}
+
+.hapa-runtime-header__button {
+  padding: 0 11px;
+}
+
+.hapa-runtime-header__button:hover,
+.hapa-runtime-header__button:focus-visible,
+.hapa-runtime-header__profile:hover,
+.hapa-runtime-header__profile:focus-visible {
+  outline: none;
+  color: var(--hapa-neon-cyan);
+  border-color: color-mix(in srgb, var(--hapa-neon-cyan) 54%, transparent);
+  background: color-mix(in srgb, var(--hapa-neon-cyan) 9%, transparent);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--hapa-neon-cyan) 22%, transparent);
+}
+
+.hapa-runtime-header__button:active,
+.hapa-runtime-header__profile:active {
+  transform: translateY(1px);
+}
+
+.hapa-runtime-header__button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+  filter: saturate(35%);
+}
+
+.hapa-runtime-header__button[data-intent="warning"] {
+  color: var(--hapa-neon-gold);
+  border-color: color-mix(in srgb, var(--hapa-neon-gold) 42%, transparent);
+}
+
+.hapa-runtime-header__button[data-state="live"][data-kind="webcam"] {
+  color: var(--hapa-neon-cyan);
+  border-color: color-mix(in srgb, var(--hapa-neon-cyan) 52%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--hapa-neon-cyan) 18%, transparent);
+}
+
+.hapa-runtime-header__button[data-state="live"][data-kind="phone"] {
+  color: var(--hapa-neon-green);
+  border-color: color-mix(in srgb, var(--hapa-neon-green) 48%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--hapa-neon-green) 16%, transparent);
+}
+
+.hapa-runtime-header__profile {
+  width: 42px;
+  height: 42px;
+  flex: 0 0 42px;
+  padding: 2px;
+  border-radius: 50%;
+  color: var(--hapa-ink);
+  text-decoration: none;
+}
+
+.hapa-runtime-header__profile-face {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 28% 24%, color-mix(in srgb, var(--hapa-neon-violet) 38%, transparent), transparent 45%),
+    var(--hapa-bg-deep);
+  color: var(--hapa-neon-cyan);
+  font: 800 10px var(--hapa-mono);
+}
+
+.hapa-runtime-header__profile-face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hapa-runtime-header__zone-label {
+  flex: 0 0 auto;
+  color: var(--hapa-faint);
+  font: 700 9px var(--hapa-mono);
+  letter-spacing: var(--hapa-label-tracking);
+  text-transform: uppercase;
+}
+
+.hapa-runtime-header__readout {
+  --readout-accent: var(--hapa-faint);
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--readout-accent) 28%, var(--hapa-line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--hapa-bg-deep) 64%, transparent);
+  color: var(--hapa-muted);
+  font: 700 9px var(--hapa-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.hapa-runtime-header__readout[data-state="live"] {
+  --readout-accent: var(--hapa-neon-green);
+}
+
+.hapa-runtime-header__readout[data-state="standby"] {
+  --readout-accent: var(--hapa-neon-blue);
+}
+
+.hapa-runtime-header__readout[data-state="unavailable"] {
+  --readout-accent: var(--hapa-faint);
+}
+
+.hapa-runtime-header__readout-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--readout-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--readout-accent) 62%, transparent);
+}
+
+.hapa-runtime-header__readout-detail {
+  color: color-mix(in srgb, var(--readout-accent) 74%, var(--hapa-ink));
+}
+
+.hapa-runtime-header__clock {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 7px;
+  padding-left: 10px;
+  border-left: 1px solid var(--hapa-line);
+  color: var(--hapa-neon-blue);
+  font: 700 12px var(--hapa-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+.hapa-runtime-header .hapa-segmented {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--hapa-line);
+  border-radius: var(--hapa-radius-control);
+  background: color-mix(in srgb, var(--hapa-bg-deep) 70%, transparent);
+}
+
+.hapa-runtime-header .hapa-segmented > button {
+  min-height: 30px;
+}
+
+.hapa-runtime-header__pet {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 980px) {
+  .hapa-runtime-header__pet {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .hapa-runtime-header__primary {
+    padding-inline: 8px;
+  }
+
+  .hapa-runtime-header__leading,
+  .hapa-runtime-header__trailing {
+    gap: 4px;
+  }
+
+  .hapa-runtime-header__button span[data-label] {
+    display: none;
+  }
+}
+
+@container (max-width: 1180px) {
+  .hapa-runtime-header__mode [data-mode-label]:not([data-active="true"]) {
+    display: none;
+  }
+
+  .hapa-runtime-header__mode .hapa-segmented > button {
+    padding-inline: 9px;
+  }
+}
+
+@container (max-width: 920px) {
+  .hapa-runtime-header__secondary .hapa-runtime-header__button span[data-label] {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hapa-runtime-header *,
+  .hapa-runtime-header *::before,
+  .hapa-runtime-header *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

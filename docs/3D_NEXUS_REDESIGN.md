@@ -41,7 +41,7 @@ This doc is a redesign proposal grounded in:
 - View modes exist in state but are not fully distinct render modes yet.
 
 ### 1.5 Strengths
-- The vibe is already close to ASTROS.
+- The vibe is already close to Hapa Neoblade.
 - Lazy-loading isolates risk.
 - Component extraction is a solid foundation: cards are more than just nodes.
 
@@ -173,7 +173,7 @@ Use a stable vocabulary:
 ## 5. Rendering Strategy (Bruce Lee-ing best tools)
 
 ### 5.1 Keep 3D Focus (R3F)
-The current `react-three-fiber` approach is already aligned with ASTROS.
+The current `react-three-fiber` approach is already aligned with Hapa Neoblade.
 Use 3D for:
 - focused clusters
 - cinematic transitions

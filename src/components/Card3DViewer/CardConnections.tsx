@@ -1,4 +1,4 @@
-import React, { useRef, useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { Line } from '@react-three/drei';
@@ -13,6 +13,7 @@ interface Connection {
 
 interface CardConnectionsProps {
     connections: Connection[];
+    qualityTier?: string;
 }
 
 const CONNECTION_COLORS: Record<string, string> = {
@@ -26,6 +27,13 @@ const CONNECTION_COLORS: Record<string, string> = {
 };
 
 const EDGE_RENDER_ORDER = 5;
+const CURVE_SEGMENTS = 50;
+const UNIT_ENDPOINT_GEOMETRY = new THREE.SphereGeometry(1, 12, 8);
+const UNIT_ARROW_GEOMETRY = new THREE.ConeGeometry(1, 1, 10);
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const IDENTITY_QUATERNION = new THREE.Quaternion();
+const MARKER_MATERIAL_CACHE = new Map<string, THREE.MeshBasicMaterial>();
+const PARTICLE_MATERIAL_CACHE = new Map<string, THREE.PointsMaterial>();
 
 const getCurveLift = (type: Connection['type']) => {
     if (type === 'card-component') return 0.12;
@@ -34,7 +42,7 @@ const getCurveLift = (type: Connection['type']) => {
     return 0.26;
 };
 
-const CONNECTION_STYLE: Record<Connection['type'], {
+type ConnectionStyle = {
     lineWidth: number;
     opacity: number;
     dashed?: boolean;
@@ -46,7 +54,26 @@ const CONNECTION_STYLE: Record<Connection['type'], {
     endpointOpacity: number;
     arrowSize: number;
     arrowOpacity: number;
-}> = {
+};
+
+type RenderConnection = {
+    id: string;
+    connection: Connection;
+    color: string;
+    style: ConnectionStyle;
+    curvePoints: THREE.Vector3[];
+    arrowMatrix: THREE.Matrix4 | null;
+};
+
+type MarkerBatch = {
+    key: string;
+    color: string;
+    opacity: number;
+    endpointMatrices: THREE.Matrix4[];
+    arrowMatrices: THREE.Matrix4[];
+};
+
+const CONNECTION_STYLE: Record<Connection['type'], ConnectionStyle> = {
     'parent-child': {
         lineWidth: 3.5,
         opacity: 0.55,
@@ -134,61 +161,224 @@ const CONNECTION_STYLE: Record<Connection['type'], {
     },
 };
 
-export const CardConnections: React.FC<CardConnectionsProps> = ({ connections }) => {
+const getMarkerMaterial = (color: string, opacity: number): THREE.MeshBasicMaterial => {
+    const key = `${color}:${opacity.toFixed(3)}`;
+    const cached = MARKER_MATERIAL_CACHE.get(key);
+    if (cached) return cached;
+
+    const material = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: false,
+        toneMapped: false,
+    });
+    material.userData.nexusSharedMaterial = true;
+    MARKER_MATERIAL_CACHE.set(key, material);
+    return material;
+};
+
+const getParticleMaterial = (color: string, size: number, opacity: number): THREE.PointsMaterial => {
+    const key = `${color}:${size.toFixed(3)}:${opacity.toFixed(3)}`;
+    const cached = PARTICLE_MATERIAL_CACHE.get(key);
+    if (cached) return cached;
+
+    const material = new THREE.PointsMaterial({
+        color,
+        size,
+        transparent: true,
+        opacity,
+        sizeAttenuation: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        depthTest: false,
+    });
+    material.userData.nexusSharedMaterial = true;
+    PARTICLE_MATERIAL_CACHE.set(key, material);
+    return material;
+};
+
+const createCurvePoints = (connection: Connection): THREE.Vector3[] => {
+    const { fromPosition, toPosition, type } = connection;
+    const start = new THREE.Vector3(...fromPosition);
+    const end = new THREE.Vector3(...toPosition);
+    const mid = new THREE.Vector3()
+        .addVectors(start, end)
+        .multiplyScalar(0.5);
+
+    const distance = start.distanceTo(end);
+    mid.z += distance * getCurveLift(type);
+
+    const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+    return curve.getPoints(CURVE_SEGMENTS);
+};
+
+const createEndpointMatrix = (position: [number, number, number], size: number): THREE.Matrix4 => {
+    const matrix = new THREE.Matrix4();
+    matrix.compose(
+        new THREE.Vector3(...position),
+        IDENTITY_QUATERNION,
+        new THREE.Vector3(size, size, size)
+    );
+    return matrix;
+};
+
+const createArrowMatrix = (curvePoints: THREE.Vector3[], arrowSize: number): THREE.Matrix4 | null => {
+    if (!arrowSize || curvePoints.length < 2) return null;
+    const end = curvePoints[curvePoints.length - 1].clone();
+    const prev = curvePoints[curvePoints.length - 2].clone();
+    const dir = end.clone().sub(prev);
+    if (dir.lengthSq() < 1e-6) return null;
+    dir.normalize();
+
+    const quat = new THREE.Quaternion();
+    quat.setFromUnitVectors(Y_AXIS, dir);
+
+    const pos = end.clone().add(dir.clone().multiplyScalar(-arrowSize * 0.35));
+    const matrix = new THREE.Matrix4();
+    matrix.compose(
+        pos,
+        quat,
+        new THREE.Vector3(arrowSize * 0.45, arrowSize, arrowSize * 0.45)
+    );
+    return matrix;
+};
+
+const createRenderConnections = (connections: Connection[]): RenderConnection[] => (
+    connections.map((connection, index) => {
+        const style = CONNECTION_STYLE[connection.type] || CONNECTION_STYLE['parent-child'];
+        const color = CONNECTION_COLORS[connection.type] || CONNECTION_COLORS['parent-child'];
+        const curvePoints = createCurvePoints(connection);
+
+        return {
+            id: `${connection.fromCardId}-${connection.toCardId}-${connection.type}-${index}`,
+            connection,
+            color,
+            style,
+            curvePoints,
+            arrowMatrix: createArrowMatrix(curvePoints, style.arrowSize),
+        };
+    })
+);
+
+const buildMarkerBatches = (renderConnections: RenderConnection[]): MarkerBatch[] => {
+    const batches = new Map<string, MarkerBatch>();
+
+    const getBatch = (color: string, opacity: number) => {
+        const key = `${color}:${opacity.toFixed(3)}`;
+        let batch = batches.get(key);
+        if (!batch) {
+            batch = {
+                key,
+                color,
+                opacity,
+                endpointMatrices: [],
+                arrowMatrices: [],
+            };
+            batches.set(key, batch);
+        }
+        return batch;
+    };
+
+    for (const item of renderConnections) {
+        const { connection, color, style, arrowMatrix } = item;
+
+        if (style.endpointSize > 0 && style.endpointOpacity > 0) {
+            const endpointBatch = getBatch(color, style.endpointOpacity);
+            endpointBatch.endpointMatrices.push(createEndpointMatrix(connection.fromPosition, style.endpointSize));
+            endpointBatch.endpointMatrices.push(createEndpointMatrix(connection.toPosition, style.endpointSize));
+        }
+
+        if (arrowMatrix && style.arrowOpacity > 0) {
+            getBatch(color, style.arrowOpacity).arrowMatrices.push(arrowMatrix);
+        }
+    }
+
+    return Array.from(batches.values());
+};
+
+export const getConnectionResourceCacheStats = () => ({
+    sharedEndpointGeometries: 1,
+    sharedArrowGeometries: 1,
+    markerMaterials: MARKER_MATERIAL_CACHE.size,
+    particleMaterials: PARTICLE_MATERIAL_CACHE.size,
+});
+
+export const CardConnections: React.FC<CardConnectionsProps> = ({ connections, qualityTier = 'high' }) => {
+    const renderConnections = useMemo(() => createRenderConnections(connections), [connections]);
+    const markerBatches = useMemo(() => buildMarkerBatches(renderConnections), [renderConnections]);
+
     return (
-        <group>
-            {connections.map((conn, i) => (
-                <ConnectionLine key={`${conn.fromCardId}-${conn.toCardId}-${i}`} connection={conn} />
+        <group dispose={null}>
+            {renderConnections.map((conn) => (
+                <ConnectionLine key={conn.id} renderConnection={conn} qualityTier={qualityTier} />
             ))}
+            <ConnectionMarkerBatches batches={markerBatches} />
         </group>
     );
 };
 
 interface ConnectionLineProps {
-    connection: Connection;
+    renderConnection: RenderConnection;
+    qualityTier: string;
 }
 
-const ConnectionLine: React.FC<ConnectionLineProps> = ({ connection }) => {
+const getParticleCount = (style: ConnectionStyle, qualityTier: string): number => {
+    if (qualityTier === 'low') return 0;
+    if (qualityTier === 'medium') return Math.min(style.particles, 3);
+    return style.particles;
+};
+
+const ConnectionLine: React.FC<ConnectionLineProps> = ({ renderConnection, qualityTier }) => {
+    const { color, style, curvePoints } = renderConnection;
+    const particleCount = getParticleCount(style, qualityTier);
+
+    return (
+        <group>
+            <Line
+                points={curvePoints}
+                color={color}
+                lineWidth={style.lineWidth}
+                transparent
+                opacity={style.opacity}
+                dashed={style.dashed}
+                dashScale={style.dashScale}
+                depthTest={false}
+                depthWrite={false}
+                renderOrder={EDGE_RENDER_ORDER}
+            />
+
+            {particleCount > 0 && (
+                <ConnectionParticles
+                    color={color}
+                    curvePoints={curvePoints}
+                    particleCount={particleCount}
+                    particleSpeed={style.particleSpeed}
+                    particleSize={style.particleSize}
+                />
+            )}
+        </group>
+    );
+};
+
+interface ConnectionParticlesProps {
+    color: string;
+    curvePoints: THREE.Vector3[];
+    particleCount: number;
+    particleSpeed: number;
+    particleSize: number;
+}
+
+const ConnectionParticles: React.FC<ConnectionParticlesProps> = ({
+    color,
+    curvePoints,
+    particleCount,
+    particleSpeed,
+    particleSize,
+}) => {
     const particlesRef = useRef<THREE.Points>(null);
-    
-    const { fromPosition, toPosition, type } = connection;
-    const color = CONNECTION_COLORS[type] || CONNECTION_COLORS['parent-child'];
-    const style = CONNECTION_STYLE[type] || CONNECTION_STYLE['parent-child'];
-    
-    // Calculate curve points for a nice arc
-    const curvePoints = useMemo(() => {
-        const start = new THREE.Vector3(...fromPosition);
-        const end = new THREE.Vector3(...toPosition);
-        const mid = new THREE.Vector3()
-            .addVectors(start, end)
-            .multiplyScalar(0.5);
-        
-        // Add some curve height based on distance
-        const distance = start.distanceTo(end);
-        mid.z += distance * getCurveLift(type);
-        
-        const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-        return curve.getPoints(50);
-    }, [fromPosition, toPosition, type]);
-
-    const arrowTransform = useMemo(() => {
-        if (!style.arrowSize) return null;
-        if (curvePoints.length < 2) return null;
-        const end = curvePoints[curvePoints.length - 1].clone();
-        const prev = curvePoints[curvePoints.length - 2].clone();
-        const dir = end.clone().sub(prev);
-        if (dir.lengthSq() < 1e-6) return null;
-        dir.normalize();
-
-        const quat = new THREE.Quaternion();
-        quat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-
-        const pos = end.clone().add(dir.clone().multiplyScalar(-style.arrowSize * 0.35));
-        return { pos, quat };
-    }, [curvePoints, style.arrowSize]);
-    
-    // Create particle positions along the line
-    const particleCount = style.particles;
     const particlePositions = useMemo(() => {
         const positions = new Float32Array(particleCount * 3);
         return positions;
@@ -200,7 +390,7 @@ const ConnectionLine: React.FC<ConnectionLineProps> = ({ connection }) => {
             const positions = particlesRef.current.geometry.attributes.position.array as Float32Array;
             
             for (let i = 0; i < particleCount; i++) {
-                const t = ((state.clock.elapsedTime * style.particleSpeed + i / particleCount) % 1);
+                const t = ((state.clock.elapsedTime * particleSpeed + i / particleCount) % 1);
                 const pointIndex = Math.floor(t * (curvePoints.length - 1));
                 const point = curvePoints[pointIndex];
                 
@@ -214,81 +404,71 @@ const ConnectionLine: React.FC<ConnectionLineProps> = ({ connection }) => {
     });
     
     return (
-        <group>
-            {/* Main connection line */}
-            <Line
-                points={curvePoints}
-                color={color}
-                lineWidth={style.lineWidth}
-                transparent
-                opacity={style.opacity}
-                dashed={style.dashed}
-                dashScale={style.dashScale}
-                depthTest={false}
-                depthWrite={false}
-                renderOrder={EDGE_RENDER_ORDER}
-            />
-            
-            {/* Animated particles flowing along line */}
-            {particleCount > 0 && (
-                <points ref={particlesRef}>
-                    <bufferGeometry>
-                        <bufferAttribute
-                            attach="attributes-position"
-                            args={[particlePositions, 3]}
-                        />
-                    </bufferGeometry>
-                    <pointsMaterial
-                        color={color}
-                        size={style.particleSize}
-                        transparent
-                        opacity={0.8}
-                        sizeAttenuation
-                        blending={THREE.AdditiveBlending}
-                        depthWrite={false}
-                        depthTest={false}
-                    />
-                </points>
-            )}
-            
-            {/* Glow effect at connection points */}
-            <mesh position={fromPosition}>
-                <sphereGeometry args={[style.endpointSize, 16, 16]} />
-                <meshBasicMaterial
-                    color={color}
-                    transparent
-                    opacity={style.endpointOpacity}
-                    blending={THREE.AdditiveBlending}
-                    depthWrite={false}
-                    depthTest={false}
+        <points ref={particlesRef} renderOrder={EDGE_RENDER_ORDER} dispose={null}>
+            <bufferGeometry>
+                <bufferAttribute
+                    attach="attributes-position"
+                    args={[particlePositions, 3]}
                 />
-            </mesh>
-            <mesh position={toPosition}>
-                <sphereGeometry args={[style.endpointSize, 16, 16]} />
-                <meshBasicMaterial
-                    color={color}
-                    transparent
-                    opacity={style.endpointOpacity}
-                    blending={THREE.AdditiveBlending}
-                    depthWrite={false}
-                    depthTest={false}
-                />
-            </mesh>
+            </bufferGeometry>
+            <primitive attach="material" object={getParticleMaterial(color, particleSize, 0.8)} />
+        </points>
+    );
+};
 
-            {arrowTransform && (
-                <mesh position={arrowTransform.pos} quaternion={arrowTransform.quat}>
-                    <coneGeometry args={[style.arrowSize * 0.45, style.arrowSize, 10]} />
-                    <meshBasicMaterial
-                        color={color}
-                        transparent
-                        opacity={style.arrowOpacity}
-                        blending={THREE.AdditiveBlending}
-                        depthWrite={false}
-                        depthTest={false}
+const ConnectionMarkerBatches: React.FC<{ batches: MarkerBatch[] }> = ({ batches }) => (
+    <group dispose={null}>
+        {batches.map((batch) => (
+            <React.Fragment key={batch.key}>
+                {batch.endpointMatrices.length > 0 && (
+                    <InstancedMarkerBatch
+                        key={`${batch.key}:endpoints:${batch.endpointMatrices.length}`}
+                        geometry={UNIT_ENDPOINT_GEOMETRY}
+                        material={getMarkerMaterial(batch.color, batch.opacity)}
+                        matrices={batch.endpointMatrices}
                     />
-                </mesh>
-            )}
-        </group>
+                )}
+                {batch.arrowMatrices.length > 0 && (
+                    <InstancedMarkerBatch
+                        key={`${batch.key}:arrows:${batch.arrowMatrices.length}`}
+                        geometry={UNIT_ARROW_GEOMETRY}
+                        material={getMarkerMaterial(batch.color, batch.opacity)}
+                        matrices={batch.arrowMatrices}
+                    />
+                )}
+            </React.Fragment>
+        ))}
+    </group>
+);
+
+const InstancedMarkerBatch: React.FC<{
+    geometry: THREE.BufferGeometry;
+    material: THREE.MeshBasicMaterial;
+    matrices: THREE.Matrix4[];
+}> = ({ geometry, material, matrices }) => {
+    const meshRef = useRef<THREE.InstancedMesh>(null);
+
+    useLayoutEffect(() => {
+        const mesh = meshRef.current;
+        if (!mesh) return;
+
+        matrices.forEach((matrix, index) => {
+            mesh.setMatrixAt(index, matrix);
+        });
+        mesh.count = matrices.length;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+    }, [matrices]);
+
+    return (
+        <instancedMesh
+            ref={meshRef}
+            args={[geometry, material, matrices.length]}
+            frustumCulled={false}
+            renderOrder={EDGE_RENDER_ORDER}
+            dispose={null}
+        />
     );
 };
 

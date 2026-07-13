@@ -29,6 +29,8 @@ import {
 } from '../../hooks/useAnime';
 import { AttachedHandCardDetails } from './AttachedHandCardDetails';
 import { DraggableHandCard } from './DraggableHandCard';
+import { TarotDrawOverlayLiveCard } from '../tarot-draw/TarotDrawOverlayLiveCard';
+import { TAROT_DRAW_LIVE_CARD_TYPE, isTarotLiveOverlayData } from '../../utils/tarotLiveCards';
 
 // State color configurations
 const STATE_COLORS: Record<CardState, { border: string; glow: string; pulse: boolean; label: string }> = {
@@ -98,32 +100,55 @@ const CardHand: React.FC<CardHandProps> = ({ className = '' }) => {
     });
   };
 
-  const renderOverlayClone = (card: HandCard) => (
-    <div className="relative w-12 h-16 rounded-md overflow-hidden border border-cyan-500/30 bg-gray-900/80 shadow-[0_0_24px_rgba(34,211,238,0.25)]">
-      {card.thumbnail ? (
-        <img src={card.thumbnail} alt={card.name || 'Card'} className="w-full h-full object-cover" draggable={false} />
-      ) : (
-        <div className="w-full h-full bg-gradient-to-br from-gray-800 to-gray-950 flex items-center justify-center">
-          <div className="w-4 h-4 rounded border border-gray-600 bg-gray-800/50" />
-        </div>
-      )}
-    </div>
-  );
+  const renderOverlayClone = (card: HandCard) => {
+    if (isTarotLiveOverlayData(card)) {
+      return (
+        <TarotDrawOverlayLiveCard
+          data={{
+            id: card.cardId,
+            cardId: card.cardId,
+            source: 'tarot-draw-live',
+            mediaKind: card.mediaKind === 'phone' ? 'phone' : 'webcam',
+            kind: card.mediaKind === 'phone' ? 'phone' : 'webcam',
+            title: card.title || card.name || card.cardId,
+            subtitle: card.subtitle || '',
+            status: (card.status as any) || 'offline',
+            accent: card.accent || '#00f3ff',
+            secondary: card.secondary || '#f6c96d',
+            zone: card.zone,
+            variant: 'overlay',
+          }}
+        />
+      );
+    }
+
+    return (
+      <div className="relative w-12 h-16 rounded-md overflow-hidden border border-cyan-500/30 bg-gray-900/80 shadow-[0_0_24px_rgba(34,211,238,0.25)]">
+        {card.thumbnail ? (
+          <img src={card.thumbnail} alt={card.name || 'Card'} className="w-full h-full object-cover" draggable={false} />
+        ) : (
+          <div className="w-full h-full bg-gradient-to-br from-gray-800 to-gray-950 flex items-center justify-center">
+            <div className="w-4 h-4 rounded border border-gray-600 bg-gray-800/50" />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // Register Snap Zones for all 7 slots
   useEffect(() => {
     const handleSnap = (item: DragItem) => {
-      if (!item) return;
+      if (!item) return { accepted: false as const, code: 'error' as const, reason: 'No card was provided.' };
       if (item.type === 'HAND_CARD') {
         // Returning a hand card overlay back to hand: no-op.
         // The FloatingCard removal restores the original card visibility.
-        return;
+        return { accepted: true as const, message: 'Returned to Hand.' };
       }
 
       if (item.type === 'LIBRARY_CARD') {
         const data: any = item.data;
-        if (!data?.cardId) return;
-        if (hasCard(data.cardId)) return;
+        if (!data?.cardId) return { accepted: false as const, code: 'error' as const, reason: 'This card has no stable id.' };
+        if (hasCard(data.cardId)) return { accepted: true as const, message: 'Card is already in Hand.' };
 
         const handCard: HandCard = {
           cardId: data.cardId,
@@ -133,8 +158,40 @@ const CardHand: React.FC<CardHandProps> = ({ className = '' }) => {
           createdAt: data.createdAt,
           tier: data.tier,
         };
-        addCard(handCard);
+        return addCard(handCard)
+          ? { accepted: true as const, message: 'Added to Hand.' }
+          : { accepted: false as const, code: 'full' as const, reason: 'Hand is full. Remove a card or expand capacity.' };
       }
+
+      if (item.type === TAROT_DRAW_LIVE_CARD_TYPE || item.type === 'TAROT_DRAW_CARD') {
+        const data: any = item.data || {};
+        const cardId = data.cardId || data.id || item.id;
+        if (!cardId) return { accepted: false as const, code: 'error' as const, reason: 'This live card has no stable id.' };
+        if (hasCard(cardId)) return { accepted: true as const, message: 'Live card is already in Hand.' };
+
+        const kind = data.kind === 'phone' || data.mediaKind === 'phone' ? 'phone' : data.kind === 'webcam' || data.mediaKind === 'webcam' ? 'webcam' : data.mediaKind;
+        const handCard: HandCard = {
+          cardId,
+          name: data.title || data.name || cardId,
+          thumbnail: data.thumbnail,
+          mediaKind: kind,
+          createdAt: data.createdAt,
+          tier: data.tier,
+          source: item.type === TAROT_DRAW_LIVE_CARD_TYPE ? 'tarot-draw-live' : data.source,
+          kind,
+          title: data.title || data.name || cardId,
+          subtitle: data.subtitle,
+          status: data.status,
+          accent: data.accent,
+          secondary: data.secondary,
+          zone: data.zone,
+        };
+        return addCard(handCard)
+          ? { accepted: true as const, message: 'Added live card to Hand.' }
+          : { accepted: false as const, code: 'full' as const, reason: 'Hand is full. Remove a card or expand capacity.' };
+      }
+
+      return { accepted: false as const, code: 'incompatible' as const, reason: `Hand does not accept ${item.type}.` };
     };
 
     const registerZones = () => {
@@ -287,9 +344,13 @@ const CardHand: React.FC<CardHandProps> = ({ className = '' }) => {
     >
       {/* Hand Icon & Count - Neon Terminal Style */}
       <button
+        type="button"
         onClick={toggleCollapse}
-        className="group flex items-center gap-2 px-2.5 py-1.5 bg-gray-900 border border-cyan-500/40 hover:border-cyan-400/70 rounded transition-all duration-200 hover:shadow-[0_0_12px_rgba(34,211,238,0.3)]"
+        className="group flex min-h-[38px] items-center gap-2 px-2.5 py-1.5 bg-gray-900 border border-cyan-500/40 hover:border-cyan-400/70 rounded transition-all duration-200 hover:shadow-[0_0_12px_rgba(34,211,238,0.3)]"
         title={`The Hand (${cards.length}/${maxCapacity}) - Click to ${isCollapsed ? 'expand' : 'collapse'}`}
+        aria-label={`${isCollapsed ? 'Expand' : 'Collapse'} the Hand, ${cards.length} of ${maxCapacity} cards`}
+        aria-expanded={!isCollapsed}
+        aria-controls="hapa-hand-slots"
       >
         {/* Stacked card icon */}
         <div className="relative w-4 h-5">
@@ -305,7 +366,7 @@ const CardHand: React.FC<CardHandProps> = ({ className = '' }) => {
 
       {/* Cards Row - Only show when expanded */}
       {!isCollapsed && (
-        <div className="flex items-center gap-1.5 pl-2 border-l border-gray-700/50">
+        <div id="hapa-hand-slots" className="flex items-center gap-1.5 pl-2 border-l border-gray-700/50">
           {Array.from({ length: maxCapacity }).map((_, index) => {
              const card = cards[index];
              const isHovered = hoveredIndex === index;

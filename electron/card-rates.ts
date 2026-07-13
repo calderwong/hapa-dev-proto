@@ -194,7 +194,7 @@ const isProviderLikeModel = (value: unknown): boolean => {
 
 const modelForProvider = (provider: unknown): string | undefined => {
   const text = normalize(provider);
-  if (text === 'hapa-media') return 'z-image-turbo';
+  if (text === 'hapa-media') return 'flux2-klein-9b';
   if (text === 'hapa-ltx') return 'baidu/ERNIE-Image-Turbo';
   if (text === 'local-vision') return 'local-vision-active-model';
   if (text === 'openai-image') return 'gpt-image-1';

@@ -348,7 +348,13 @@ const Forge: React.FC = () => {
         
         try {
             // Use Veo to generate a "Motion Portrait"
-            const videoPrompt = `A cinematic, mystical portrait of ${forgedAvatar.name}, ${forgedAvatar.archetype}. ${forgedAvatar.visualPrompt}. 8k resolution, highly detailed, rpg character art style.`;
+            const templateSettings = await window.electronAPI.getGenerationTemplateSettings?.().catch(() => undefined);
+            const videoPromptTemplate = templateSettings?.templates.find((item) => item.id === 'forge-motion-portrait')?.promptTemplate
+                || 'A cinematic, mystical portrait of {{cardName}}, {{tags}}. {{context}}. 8k resolution, highly detailed, rpg character art style.';
+            const videoPrompt = videoPromptTemplate
+                .replace(/\{\{\s*cardName\s*\}\}/g, forgedAvatar.name)
+                .replace(/\{\{\s*tags\s*\}\}/g, forgedAvatar.archetype)
+                .replace(/\{\{\s*context\s*\}\}/g, forgedAvatar.visualPrompt);
             console.log('[Forge Video] Prompt:', videoPrompt);
             
             const result = await window.electronAPI.generateVideoWithGemini({

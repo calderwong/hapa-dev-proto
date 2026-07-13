@@ -73,18 +73,18 @@ This application is a collaboration. Both parties bring value:
 
 **What happened:**
 - Needed an icon for the Diagrams nav item
-- Used web search which said "Astro UXDS extends Material Design icons"
+- Used web search which said "Hapa Neoblade extends Material Design icons"
 - Assumed `schema` would work → it didn't
 - Assumed `account-tree` would work → it didn't
 - Finally found `timeline` works
 
 **What should have happened:**
-- Go directly to https://www.astrouxds.com/components/icon-library/
+- Go directly to $HAPA_DESKTOP_ROOT/hapa-design-system/docs/HAPA_DESIGN_SYSTEM.md (legacy icon debugging only: https://www.astrouxds.com/components/icon-library/)
 - Use the interactive icon browser to find a valid icon
 - Verify it exists before using it
 
 **Lesson:**
-The web search result wasn't wrong - Astro UXDS does include some Material icons. But it was incomplete. The primary source (Astro's own icon library page) has the definitive list of what's actually available.
+The web search result wasn't wrong - Hapa Neoblade does include some Material icons. But it was incomplete. The primary source (the legacy AstroUXDS icon library page) has the definitive list of what's actually available.
 
 ## Example: The Gemini 3 Model Name (2025-12-08)
 

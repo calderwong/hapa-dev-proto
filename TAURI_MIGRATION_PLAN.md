@@ -26,7 +26,7 @@ This document outlines a comprehensive plan for migrating **Hapa Node** from Ele
 |-------|-------------------|-------|
 | **Shell/Runtime** | Electron 39 + Chromium | ~150MB+ bundle size |
 | **Frontend** | React 19, Vite 7, TypeScript 5.9 | ✅ Compatible with Tauri |
-| **Styling** | Tailwind CSS + Astro UXDS Web Components | ✅ Compatible with Tauri |
+| **Styling** | Tailwind CSS + legacy AstroUXDS compatibility components (new work: Hapa Neoblade) | ✅ Compatible with Tauri |
 | **Routing** | React Router 6 (HashRouter) | ✅ Compatible with Tauri |
 | **Backend IPC** | Electron IPC (ipcMain/ipcRenderer) | Needs migration to Tauri commands |
 | **Storage** | electron-store | Replace with tauri-plugin-store |
@@ -252,7 +252,7 @@ declare global {
 }
 ```
 
-3. **Astro UXDS Compatibility**
+3. **Hapa Neoblade Compatibility**
 
 Astro Web Components work identically in Tauri's WebView. No changes needed to:
 - `src/astro/setupAstro.ts`

@@ -38,7 +38,11 @@ Example log:
 - **Bind address:** `127.0.0.1` only
 - **Remote address check:** requests not from loopback are rejected with `403`
 - **Auth:** all endpoints except `/` and `/health` require a bearer token
-- **Methods:** `GET` only (anything else returns `405`)
+- **Methods:** `GET` by default; only documented write routes accept `POST`
+  - `POST /v1/ipc/invoke`
+  - `POST /v1/overwatch/board-events`
+- **Redaction:** JSON responses redact secret-like keys (`*token*`, `*apiKey*`, `*secret*`, credentials, Firebase config, private keys), bearer/API-key strings, data-URL base64, and very large payload strings.
+- **Generic IPC scope:** `POST /v1/ipc/invoke` is restricted to an explicit read-only allowlist. Prefer the narrower dedicated routes below.
 
 Auth can be provided as:
 - `Authorization: Bearer <token>` (preferred)
@@ -72,6 +76,43 @@ node scripts/test-operator-reality-panel.mjs
 ---
 
 ## Endpoints
+
+### Route Inventory / Security Audit
+
+| Route | Method | Auth | Input validation | Redaction / output scope | Mutation behavior |
+| --- | --- | --- | --- | --- | --- |
+| `/` | GET | No | None | Health fields only | None |
+| `/health` | GET | No | None | Health fields only | None |
+| `/v1/info` | GET | Yes | None | Process/platform versions only | None |
+| `/capabilities`, `/v1/capabilities` | GET | Yes | None | Documents available route scope and IPC allowlist | None |
+| `/v1/formations/capabilities` | GET | Yes | None | Canonical `hapa.overcard-capabilities.v1`, identical to Electron and signed P2P discovery | None |
+| `/v1/renderer/state` | GET | Yes | Renderer must be loaded | Response redactor applies to `debugState` | None |
+| `/v1/renderer/dom` | GET | Yes | `selector` required by helper and capped at 250 chars | Structural DOM metrics only | None |
+| `/v1/renderer/scroll-virtual-grid` | GET | Yes | `to`, `top`, `delta`, and `deltaY` are parsed, clamped, and mode-checked | Scroll metrics only | Renderer scroll position only |
+| `/v1/renderer/navigate` | GET | Yes | `path`/`hash` required and capped at 200 chars | Before/after hash only | Renderer hash navigation only |
+| `/v1/renderer/click` | GET | Yes | `selector`/`text` required; selector/text/tag/index capped | Matched text/tag/href only, redacted by response path | Renderer click only |
+| `/v1/renderer/text` | GET | Yes | `selector` required and capped at 250 chars | First match `textContent`, redacted by response path | None |
+| `/v1/ipc/invoke` | POST | Yes | JSON only, method name regex/cap, max 8 args, 256 KiB body, timeout cap, read-only allowlist | Response redactor applies to IPC result | None for allowlisted methods |
+| `/v1/ipc/p2p-get-length` | GET | Yes | `coreName` required and capped | Core name and length only | None |
+| `/v1/ipc/p2p-sync-core-by-key` | GET | Yes | `name` and `keyHex` required/capped | Sync result, redacted by response path | Starts local sync for a named remote core |
+| `/v1/ipc/p2p-stop-sync-core` | GET | Yes | `name` required/capped | Stop result only | Stops local sync for a named core |
+| `/v1/ipc/p2p-core-status` | GET | Yes | `name` required/capped | Core status only | None |
+| `/v1/ipc/p2p-sync-card-cores-from-index` | GET | Yes | `indexCoreName` required/capped; `maxCores` bounded | Sync summary only | Starts bounded local card-core sync |
+| `/v1/ipc/system-stats` | GET | Yes | None | System stats only | None |
+| `/v1/ipc/persistence-stats` | GET | Yes | None | Persistence counts/stats only | None |
+| `/v1/ipc/diagnostics-snapshot` | GET | Yes | None | Diagnostics snapshot, redacted by response path | None |
+| `/v1/ipc/persistence-rebuild-card-library-index` | GET | Yes | None; timeout bounded | Rebuild summary only | Rebuilds local derived index from append-only source |
+| `/v1/ipc/card-library-backend-status` | GET | Yes | None; Overwind probes are timeout bounded | Backend status, Overwind component health, local fallback reason | None |
+| `/v1/ipc/card-library-master-ledger-import` | GET | Yes | `action`, `limit`, `batchSize`, and artifact path parsed/bounded | Dry-run/import report with counts, digest, conflicts, and projection rows | Dry-run by default; `action=import` writes projection-only SQLite rows; `action=clear` removes imported projection rows |
+| `/v1/ipc/card-library-ops-snapshot` | GET | Yes | None; timeout bounded | Operator snapshot for projection, backend, import meta, performance report, runbook commands, and source-truth order | None |
+| `/v1/ipc/card-library-search` | GET | Yes | Query/cursor/limit/filter params parsed and bounded | Unified Card Library page, facets, groups, backend provenance | None |
+| `/v1/ipc/nexus-index-page` | GET | Yes | `coreName` required/capped; cursor/limit/direction bounded | Page of index records, redacted by response path | None |
+| `/v1/ipc/card-rates-summary` | GET | Yes | `limit` bounded; `cardIds` capped | Aggregate rates summary | None |
+| `/v1/ipc/card-rates-ledger` | GET | Yes | `limit` bounded; `cardIds` capped | Ledger rows, redacted by response path | None |
+| `/v1/overwatch/board-status` | GET | Yes | Optional `projectId` validated by board service | Board path/writability only | None |
+| `/v1/overwatch/board-events` | POST | Yes | JSON only, 128 KiB body, event type allowlist, project-id/path containment, required task/title/status/comment fields | Response redactor applies to appended event echo | Append-only board event, or no write when `dryRun=true` |
+| `/v1/checks/cards-loaded` | GET | Yes | `min` parsed with default | Count/check result plus redacted renderer snapshot on missing state | None |
+| `/v1/checks/operator-panel-ready` | GET | Yes | `requireSnapshot` boolean parsing | Operator panel state, redacted by response path | None |
 
 ### Public (no auth)
 
@@ -112,6 +153,11 @@ node scripts/test-operator-reality-panel.mjs
 
 These call the renderer’s `window.electronAPI.*` methods via `executeJavaScript`.
 
+- `POST /v1/ipc/invoke`
+  - Generic read-only invoke route for local automation.
+  - Allowed methods only: `getSystemStats`, `getPersistenceStats`, `p2pGetLength`, `p2pCoreStatus`, `nexusIndexPage`, `cardRatesSummary`, `cardRatesLedger`.
+  - Mutating calls such as settings saves, media generation, queue changes, and persistence rebuilds are rejected from the generic invoke path.
+
 - `GET /v1/ipc/system-stats`
   - Calls `electronAPI.getSystemStats()`
 
@@ -122,6 +168,27 @@ These call the renderer’s `window.electronAPI.*` methods via `executeJavaScrip
   - Calls `electronAPI.persistenceRebuildCardLibraryIndex()`
   - Timeout: up to ~60s
 
+- `GET /v1/ipc/card-library-backend-status`
+  - Calls `electronAPI.cardLibraryBackendStatus()`
+  - Reports Card Library `searchBackend`, `cacheState`, `fallbackReason`, Overwind `/health`, `/capabilities`, Postgres, Elasticsearch, Redis status, and local SQLite/Hypercore readiness.
+  - Overwind endpoint probes use the app's bounded per-endpoint timeout.
+
+- `GET /v1/ipc/card-library-master-ledger-import?action=dry-run`
+  - Calls `electronAPI.cardLibraryMasterLedgerImport(payload)`
+  - Supports `artifactPath`, `action=dry-run|import|clear`, `limit`, `batchSize`, `clearImportedFirst`, and `includeOverlays`.
+  - Dry-run reports artifact digest, card/source/grade/type/validation counts, projected row estimates, media-bearing card count, and conflict samples.
+  - `action=import` writes projection-only/read-only rows into the local SQLite read model without appending to the `card-library` Hypercore.
+  - `action=clear` removes projection-only rows for the artifact digest.
+
+- `GET /v1/ipc/card-library-ops-snapshot`
+  - Calls `electronAPI.cardLibraryOpsSnapshot()`
+  - Reports source-truth order, runbook commands, projection checkpoint/caught-up state, Overwind/Postgres/Elasticsearch/Redis reachability, last recorded master import digest/action/items, and the latest `artifacts/card-library-performance-report.json` summary.
+
+- `GET /v1/ipc/card-library-search?query=aurelia&limit=120&groupBy=source`
+  - Calls `electronAPI.cardLibrarySearch(payload)`
+  - Supports `query/search`, `cursor`, `limit`, `sortBy`, `backend`, `includeFacets`, `groupBy`, and comma-separated `filterTypes`, `types`, `mediaKinds`, `sources`, `tags`, `grades`, `schemas`, and `validationStates`.
+  - Returns items, cursor metadata, facets, groups, `searchBackend`, `cacheState`, `fallbackReason`, and `latencyMs`.
+
 - `GET /v1/ipc/p2p-get-length?coreName=card-library`
   - Calls `electronAPI.p2pGetLength(coreName)`
 
@@ -129,6 +196,28 @@ These call the renderer’s `window.electronAPI.*` methods via `executeJavaScrip
   - Calls `electronAPI.nexusIndexPage(payload)`
   - Notes:
     - If `direction=reverse` you can omit `cursor` to start from end-of-core.
+
+### Overwatch board writeback (auth)
+
+Board writeback is allowed from the app only through a guarded append-only contract. It is intended for local agents to record status, evidence, and task movement in the app-specific Overwatch Kanban event log.
+
+- `GET /v1/overwatch/board-status`
+  - Reports the resolved Kanban root, project id, event log path, and writability.
+  - Root resolution uses `HAPA_OVERWATCH_KANBAN_ROOT` first, then local Hapa defaults.
+
+- `POST /v1/overwatch/board-events`
+  - Appends one NDJSON event to `$HAPA_OVERWATCH_KANBAN_ROOT/data/hapa-app-hapa-dev-proto/events.ndjson`.
+  - Accepts JSON with:
+    - `type`: `task_created`, `task_status_changed`, `task_moved`, `task_comment`, `checkpoint`, or `protocol_note`
+    - `taskId`: required for task events
+    - `actor`, `protocol`, `links`, `payload`, optional `dryRun`
+  - Validation enforces project id/path containment, max event size, required fields, and append-only writes.
+
+Safety rules:
+
+- This endpoint may append board events only. It must not mutate credentials, runtime DBs, Hypercore state, generated media, source assets, or arbitrary files.
+- Requests remain loopback-only and bearer-token gated by the Debug API.
+- The request cannot choose an arbitrary filesystem root; operators configure the root with `HAPA_OVERWATCH_KANBAN_ROOT`.
 
 ### Checks (auth)
 
@@ -174,11 +263,23 @@ Trigger rebuild (bypasses UI confirm):
 curl -H "Authorization: Bearer ${HAPA_DEBUG_TOKEN}" http://127.0.0.1:46830/v1/ipc/persistence-rebuild-card-library-index
 ```
 
+Dry-run an Overwatch board event:
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer ${HAPA_DEBUG_TOKEN}" \
+  -H "Content-Type: application/json" \
+  --data '{"type":"task_status_changed","taskId":"example-task","dryRun":true,"payload":{"status":"in_progress","note":"Local automation smoke."}}' \
+  http://127.0.0.1:46830/v1/overwatch/board-events
+```
+
 ---
 
 ## Source of truth (implementation)
 
 - Debug API server: `electron/hapa-debug-api.ts`
+- Board writeback contract: `electron/overwatch-board.ts`
+- Card Library projection rebuild IPC handler: `electron/card-library-index-rebuild.ts`
 - Enablement + logging: `electron/main.ts` (env/flag guarded)
 - IPC surface area: `electron/preload.ts` (`window.electronAPI`)
 

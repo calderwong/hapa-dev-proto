@@ -6,6 +6,9 @@
  */
 
 import React, { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import { useOvercardSnapshot, useOvercardStore } from '@hapa/overcard/react';
+import type { EntityCollection } from '@hapa/overcard/core';
+import type { JSONValue } from '@hapa/overcard/core';
 
 // Card state types for visual indicators
 export type CardState = 'idle' | 'thor' | 'leo' | 'conviction' | 'run' | 'processing';
@@ -19,6 +22,14 @@ export interface HandCard {
   createdAt?: string;
   tier?: number;
   state?: CardState;  // Visual state indicator
+  source?: string;
+  kind?: string;
+  title?: string;
+  subtitle?: string;
+  status?: string;
+  accent?: string;
+  secondary?: string;
+  zone?: string;
 }
 
 interface HandContextType {
@@ -62,6 +73,10 @@ export const HandProvider: React.FC<HandProviderProps> = ({
   children, 
   maxCapacity = DEFAULT_MAX_CAPACITY 
 }) => {
+  const overcard = useOvercardSnapshot();
+  const overcardStore = useOvercardStore();
+  const localMutationRef = React.useRef(false);
+  const personalCollectionId = 'operator:local-operator:personal-hand';
   // Initialize from localStorage
   const [cards, setCards] = useState<HandCard[]>(() => {
     if (typeof window === 'undefined') return [];
@@ -83,6 +98,46 @@ export const HandProvider: React.FC<HandProviderProps> = ({
     localStorage.setItem(HAND_STORAGE_KEY, JSON.stringify(cards));
   }, [cards]);
 
+  // Canonical state wins on load/import. The legacy key remains a rollback mirror for one release.
+  useEffect(() => {
+    const canonical = overcard.collections.collections[personalCollectionId];
+    if (!canonical || localMutationRef.current) return;
+    const next: HandCard[] = canonical.members.map((entity) => ({
+      cardId: entity.entityId,
+      name: entity.label ?? entity.presentation?.title,
+      thumbnail: entity.presentation?.thumbnail,
+      source: entity.sourceSystem,
+      kind: entity.entityType,
+      title: entity.presentation?.title,
+      subtitle: entity.presentation?.subtitle,
+      accent: entity.presentation?.accent,
+    }));
+    if (JSON.stringify(next) !== JSON.stringify(cards)) setCards(next);
+  }, [cards, overcard.collections.collections]);
+
+  // User changes flow back to the shared personal Hand; imported canonical state never enters this path.
+  useEffect(() => {
+    if (!localMutationRef.current || overcard.status !== 'ready') return;
+    const current = overcard.collections.collections[personalCollectionId];
+    if (!current) return;
+    localMutationRef.current = false;
+    const now = new Date().toISOString();
+    const collection: EntityCollection = {
+      ...current,
+      members: cards.map((card) => ({
+        schema: 'hapa.entity-ref.v2', sourceSystem: card.source ?? 'hapa-dev-proto',
+        entityType: card.kind === 'avatar' ? 'avatar' : card.kind === 'live-source' ? 'live-source' : 'card',
+        entityId: card.cardId, availability: 'available', label: card.name ?? card.title,
+        presentation: { title: card.title ?? card.name, subtitle: card.subtitle, thumbnail: card.thumbnail, accent: card.accent },
+      })),
+      revision: current.revision + 1,
+      updatedAt: now,
+    };
+    const ledger = structuredClone(overcard.collections);
+    ledger.collections[personalCollectionId] = collection;
+    void overcardStore.dispatch('state.upsert', { record: { kind: 'collection-ledger', id: 'canonical', value: ledger as unknown as JSONValue, summary: 'Dev Proto personal Hand bridge' } }).catch(() => { localMutationRef.current = true; });
+  }, [cards, overcard.collections, overcard.status, overcardStore]);
+
   // Persist collapse state
   useEffect(() => {
     localStorage.setItem(HAND_COLLAPSED_KEY, String(isCollapsed));
@@ -99,15 +154,18 @@ export const HandProvider: React.FC<HandProviderProps> = ({
       return false;
     }
 
+    localMutationRef.current = true;
     setCards(prev => [...prev, card]);
     return true;
   }, [cards, maxCapacity]);
 
   const removeCard = useCallback((cardId: string) => {
+    localMutationRef.current = true;
     setCards(prev => prev.filter(c => c.cardId !== cardId));
   }, []);
 
   const clearHand = useCallback(() => {
+    localMutationRef.current = true;
     setCards([]);
   }, []);
 
@@ -120,6 +178,7 @@ export const HandProvider: React.FC<HandProviderProps> = ({
   }, [cards]);
 
   const reorderCards = useCallback((fromIndex: number, toIndex: number) => {
+    localMutationRef.current = true;
     setCards(prev => {
       const newCards = [...prev];
       const [removed] = newCards.splice(fromIndex, 1);
@@ -130,6 +189,7 @@ export const HandProvider: React.FC<HandProviderProps> = ({
 
   // Set a card's state (for Thor/Leo/Conviction/Run visual indicators)
   const setCardState = useCallback((cardId: string, state: CardState) => {
+    localMutationRef.current = true;
     setCards(prev => prev.map(c => 
       c.cardId === cardId ? { ...c, state } : c
     ));

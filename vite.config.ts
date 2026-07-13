@@ -25,6 +25,39 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: 'dist-renderer',
     emptyOutDir: true,
+    modulePreload: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.split(path.sep).join('/');
+          if (
+            normalized.includes('commonjsHelpers') ||
+            normalized.includes('vite/preload-helper')
+          ) {
+            return 'vendor-runtime';
+          }
+          if (
+            normalized.includes('/node_modules/react/') ||
+            normalized.includes('/node_modules/react-dom/') ||
+            normalized.includes('/node_modules/react-router-dom/') ||
+            normalized.includes('/node_modules/scheduler/') ||
+            normalized.includes('/node_modules/zustand/')
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            normalized.includes('/node_modules/three/') ||
+            normalized.includes('/node_modules/@react-three/') ||
+            normalized.includes('/node_modules/@pmndrs/') ||
+            normalized.includes('/node_modules/postprocessing/') ||
+            normalized.includes('/node_modules/meshline/') ||
+            normalized.includes('/node_modules/stats-gl/')
+          ) {
+            return 'nexus-3d';
+          }
+        },
+      },
+    },
   },
   optimizeDeps: {
     // Pre-bundle the loader but exclude lazy-loaded components

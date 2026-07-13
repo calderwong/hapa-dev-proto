@@ -14,7 +14,7 @@ This system creates a visual hierarchy for cards based on how "complete" or "enr
 - **Progression feels rewarding**: Cards visibly "level up" as you work on them
 - **Visual hierarchy at a glance**: Border colors and glow effects communicate quality instantly
 - **Gamification without clutter**: Quality indicators should enhance, not overwhelm
-- **Consistent with Astro UXDS**: Use Astro color palette and iconography
+- **Consistent with Hapa Neoblade**: Use Hapa Neoblade color palette and iconography
 
 ---
 
@@ -334,7 +334,7 @@ Each card displays small badges indicating its attributes:
         ↑ Epic purple glow
 ```
 
-### Badge Icons (Astro UXDS)
+### Badge Icons (Hapa Neoblade)
 
 | Affix | Icon | Color |
 |-------|------|-------|
@@ -413,7 +413,7 @@ const TierBadge: React.FC<{ tier: CardQualityTier }> = ({ tier }) => {
 
 ---
 
-## 12. Astro UXDS Color Reference
+## 12. Hapa Neoblade Color Reference
 
 For consistency with Astro Design System:
 

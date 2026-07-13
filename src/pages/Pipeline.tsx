@@ -2,6 +2,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import CardDetails from '../components/CardDetails';
+import { useFormationControlPlane } from '../contexts/FormationControlPlaneContext';
+import { resolveAvatarRuntimeContext } from '../placement/contracts.ts';
+import { inspectResponsibility } from '../placement/services.ts';
+import { HELL_WEEK_PROCESS_ADAPTER, previewExecutionContext, resolveExecutionContext } from '../placement/runtime.ts';
 // Astro web components are loaded globally via setupAstro.ts
 // Using rux-* elements directly as custom elements
 
@@ -52,6 +56,7 @@ interface PipelineState {
   // Card Set (created on completion)
   createdSetId?: string;
   createdSetName?: string;
+  executionContext?: any;
 }
 
 type HellWeekImageProvider = 'hapa-ltx' | 'openai-image' | 'hapa-media';
@@ -75,7 +80,7 @@ const DEFAULT_PIPELINE_SETTINGS: PipelineSettings = {
   thorModel: 'fast-llm',
   thorThrottleMs: 2000,
   mediaThrottleMs: 3000,
-  imageProvider: 'hapa-ltx',
+  imageProvider: 'hapa-media',
   videoLoopProvider: 'hapa-ltx',
   openAIImageModel: 'gpt-image-2',
   localLlmModel: 'mtplx-qwen36-27b-optimized-speed',
@@ -116,6 +121,7 @@ const phaseOrder: PipelinePhase[] = ['idle', 'leo', 'thor-cards', 'thor-media', 
 
 const Pipeline: React.FC = () => {
   const navigate = useNavigate();
+  const formations = useFormationControlPlane();
   const [state, setState] = useState<PipelineState>({
     status: 'IDLE',
     currentStep: 'Waiting for Artifact',
@@ -132,6 +138,34 @@ const Pipeline: React.FC = () => {
   const [thorModel, setThorModel] = useState<'fast-llm' | 'smart-llm'>('fast-llm');
   const [pipelineSettings, setPipelineSettings] = useState<PipelineSettings>(DEFAULT_PIPELINE_SETTINGS);
   const [selectedCard, setSelectedCard] = useState<any | null>(null);
+  const activeFormation = formations.activeFormationId ? formations.formations[formations.activeFormationId] : undefined;
+  const avatarMembers = activeFormation?.members.filter((member) => member.entity.kind === 'avatar') ?? [];
+  const [responsibleAvatarId, setResponsibleAvatarId] = useState('');
+  const [runtimeProfile, setRuntimeProfile] = useState({ executableAgentId: '', personality: '', provider: '', model: '', tools: '', memoryScopes: '', memoryMode: 'none' as 'durable' | 'run' | 'personal' | 'none', tokenBudget: '', costBudget: '' });
+  const managerBinding = activeFormation?.bindings.find((binding) => binding.scope.process.id === 'hell-week' && binding.scope.role === 'manager' && binding.status !== 'revoked');
+  const responsibleMember = avatarMembers.find((member) => member.entity.id === (responsibleAvatarId || managerBinding?.principal.id)) ?? avatarMembers[0];
+  const runtimeSnapshot = useMemo(() => responsibleMember ? resolveAvatarRuntimeContext({
+    visualAvatar: responsibleMember.entity,
+    executableAgent: runtimeProfile.executableAgentId.trim() ? { ...responsibleMember.entity, id: runtimeProfile.executableAgentId.trim(), label: responsibleMember.entity.label, availability: 'available', source: 'operator-runtime-profile' } : undefined,
+    personality: runtimeProfile.personality.trim() ? { prompt: runtimeProfile.personality.trim(), revision: `profile-${responsibleMember.entity.revision ?? 'local'}`, owner: responsibleMember.entity.id } : undefined,
+    capability: runtimeProfile.executableAgentId.trim() ? { id: 'hell-week-manager', revision: '1', owner: runtimeProfile.executableAgentId.trim() } : undefined,
+    provider: runtimeProfile.provider.trim() || undefined,
+    model: runtimeProfile.model.trim() || undefined,
+    tools: runtimeProfile.tools.split(',').map((entry) => entry.trim()).filter(Boolean),
+    decks: [], memoryScopes: runtimeProfile.memoryScopes.split(',').map((entry) => entry.trim()).filter(Boolean), settings: {},
+  }, new Date().toISOString()) : undefined, [responsibleMember, runtimeProfile]);
+  const executionContext = useMemo(() => {
+    if (!activeFormation || !managerBinding || managerBinding.status !== 'active' || !runtimeSnapshot || runtimeSnapshot.status !== 'ready') return undefined;
+    const activeDeckId = formations.handDeck.activeBySurface.overlay;
+    return resolveExecutionContext({
+      adapter: HELL_WEEK_PROCESS_ADAPTER, binding: managerBinding, runtime: runtimeSnapshot, handDeck: formations.handDeck,
+      deckIds: activeDeckId ? [activeDeckId] : [], formation: { id: activeFormation.id, revision: activeFormation.revision }, memoryMode: runtimeProfile.memoryMode,
+      processOverrides: { llmProvider: pipelineSettings.llmProvider, thorModel: pipelineSettings.thorModel, imageProvider: pipelineSettings.imageProvider, videoLoopProvider: pipelineSettings.videoLoopProvider },
+      budget: { tokens: Number(runtimeProfile.tokenBudget) || undefined, cost: Number(runtimeProfile.costBudget) || undefined }, resolvedAt: new Date().toISOString(),
+    });
+  }, [activeFormation, managerBinding, runtimeSnapshot, formations.handDeck, runtimeProfile.memoryMode, runtimeProfile.tokenBudget, runtimeProfile.costBudget, pipelineSettings]);
+  const contextPreview = executionContext ? previewExecutionContext(executionContext) : undefined;
+  const responsibilityInspection = managerBinding && runtimeSnapshot ? inspectResponsibility(managerBinding, runtimeSnapshot) : undefined;
 
   useEffect(() => {
     if (window.electronAPI?.onPipelineUpdate) {
@@ -196,6 +230,7 @@ const Pipeline: React.FC = () => {
     console.log("Starting pipeline with file:", file.name);
 
     try {
+      if (managerBinding?.status === 'active' && !executionContext) throw new Error('The active Hell Week responsibility is degraded. Complete the runtime profile, pause, or revoke it before running.');
       // In Electron, file.path is available when dragging from native file explorer
       const anyFile = file as any;
       const filePath = anyFile && typeof anyFile.path === 'string' && anyFile.path.length > 0
@@ -204,12 +239,12 @@ const Pipeline: React.FC = () => {
 
       if (filePath && window.electronAPI?.pipelineStart) {
          console.log("Starting pipeline with path:", filePath);
-         await window.electronAPI.pipelineStart(filePath);
+         await window.electronAPI.pipelineStart(filePath, executionContext);
       } else if (window.electronAPI?.pipelineStartWithContent) {
          // Fallback: read file content and send it directly
          console.log("No file path available, reading content directly...");
          const content = await file.text();
-         await window.electronAPI.pipelineStartWithContent(file.name, content);
+         await window.electronAPI.pipelineStartWithContent(file.name, content, executionContext);
       } else if (window.electronAPI?.pipelineStart) {
          // Last resort: try using the file name as a relative path hint
          console.error("Cannot start pipeline: file.path not available. Try using File > Open or drag from a local folder.");
@@ -222,6 +257,7 @@ const Pipeline: React.FC = () => {
       }
     } catch (err) {
       console.error("Failed to start pipeline:", err);
+      setState((prev) => ({ ...prev, logs: [...prev.logs, `Responsibility error: ${err instanceof Error ? err.message : 'Unable to start.'}`] }));
     }
   };
 
@@ -398,6 +434,21 @@ const Pipeline: React.FC = () => {
             <span className="text-xs font-mono font-bold">MINT</span>
             <span className="text-[10px] text-gray-500 hidden lg:inline">Vault</span>
           </div>
+        </div>
+        <div className="border-t border-gray-800 bg-gray-950/70 px-6 py-2" data-hell-week-responsibility="true">
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+            <span className="uppercase tracking-widest text-gray-500">Responsibility</span>
+            <span className={`rounded border px-2 py-1 ${managerBinding?.status === 'active' && runtimeSnapshot?.status === 'ready' ? 'border-emerald-400/40 text-emerald-200' : managerBinding ? 'border-amber-400/40 text-amber-200' : 'border-gray-700 text-gray-400'}`}>{managerBinding ? `${managerBinding.principal.label || managerBinding.principal.id} · ${managerBinding.status} · ${runtimeSnapshot?.status || 'unresolved'}` : 'Hell Week defaults'}</span>
+            {activeFormation ? <span className="text-gray-500">{activeFormation.name} r{activeFormation.revision}</span> : <button type="button" onClick={() => navigate('/formations')} className="rounded border border-cyan-500/30 px-2 py-1 text-cyan-200">Open Formations</button>}
+            {activeFormation && !managerBinding ? <><select value={responsibleAvatarId} onChange={(e) => setResponsibleAvatarId(e.target.value)} className="rounded border border-gray-700 bg-gray-950 px-2 py-1"><option value="">Choose avatar…</option>{avatarMembers.map((member) => <option key={member.entity.id} value={member.entity.id}>{member.entity.label || member.entity.id}</option>)}</select><button type="button" disabled={!responsibleMember} onClick={() => responsibleMember && formations.stageResponsibility(activeFormation.id, responsibleMember.entity, HELL_WEEK_PROCESS_ADAPTER.process, 'manager', ['pipeline.run'])} className="rounded border border-amber-400/40 px-2 py-1 disabled:opacity-30">Stage Manager</button></> : null}
+            {managerBinding?.status === 'staged' || managerBinding?.status === 'paused' ? <button type="button" onClick={() => activeFormation && formations.activateResponsibility(activeFormation.id, managerBinding.id)} className="rounded border border-emerald-400/40 px-2 py-1 text-emerald-200">{managerBinding.status === 'paused' ? 'Resume' : 'Confirm & Activate'}</button> : null}
+            {managerBinding?.status === 'active' ? <button type="button" onClick={() => activeFormation && formations.pauseResponsibility(activeFormation.id, managerBinding.id)} className="rounded border border-amber-400/40 px-2 py-1 text-amber-200">Pause</button> : null}
+            {managerBinding && responsibleMember ? <button type="button" onClick={() => activeFormation && formations.replaceResponsibility(activeFormation.id, managerBinding.id, responsibleMember.entity, HELL_WEEK_PROCESS_ADAPTER.process, 'manager', ['pipeline.run'])} className="rounded border border-purple-400/40 px-2 py-1 text-purple-200">Replace</button> : null}
+            {managerBinding ? <button type="button" onClick={() => activeFormation && formations.revokeResponsibility(activeFormation.id, managerBinding.id)} className="rounded border border-red-400/40 px-2 py-1 text-red-200">Revoke</button> : null}
+          </div>
+          {managerBinding ? <div className="mt-2 grid grid-cols-2 gap-2 lg:grid-cols-6"><input value={runtimeProfile.executableAgentId} onChange={(e) => setRuntimeProfile((p) => ({ ...p, executableAgentId: e.target.value }))} placeholder="Executable agent id" aria-label="Executable agent id" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><input value={runtimeProfile.personality} onChange={(e) => setRuntimeProfile((p) => ({ ...p, personality: e.target.value }))} placeholder="Personality prompt" aria-label="Personality prompt" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><input value={runtimeProfile.provider} onChange={(e) => setRuntimeProfile((p) => ({ ...p, provider: e.target.value }))} placeholder="Provider" aria-label="Provider" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><input value={runtimeProfile.model} onChange={(e) => setRuntimeProfile((p) => ({ ...p, model: e.target.value }))} placeholder="Model" aria-label="Model" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><input value={runtimeProfile.tools} onChange={(e) => setRuntimeProfile((p) => ({ ...p, tools: e.target.value }))} placeholder="Tools, comma separated" aria-label="Tools" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><select value={runtimeProfile.memoryMode} onChange={(e) => setRuntimeProfile((p) => ({ ...p, memoryMode: e.target.value as any }))} aria-label="Memory mode" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]"><option value="none">No memory</option><option value="run">Run memory</option><option value="personal">Personal memory</option><option value="durable">Durable memory</option></select><input value={runtimeProfile.memoryScopes} onChange={(e) => setRuntimeProfile((p) => ({ ...p, memoryScopes: e.target.value }))} placeholder="Memory scopes" aria-label="Memory scopes" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><input value={runtimeProfile.tokenBudget} onChange={(e) => setRuntimeProfile((p) => ({ ...p, tokenBudget: e.target.value }))} placeholder="Token budget" aria-label="Token budget" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><input value={runtimeProfile.costBudget} onChange={(e) => setRuntimeProfile((p) => ({ ...p, costBudget: e.target.value }))} placeholder="Cost budget" aria-label="Cost budget" className="rounded border border-gray-700 bg-gray-950 px-2 py-1 text-[10px]" /><div className="col-span-2 lg:col-span-3 rounded border border-gray-800 px-2 py-1 text-[10px] text-gray-400">{runtimeSnapshot?.issues.join(' · ') || (contextPreview ? `${contextPreview.identity} · ${contextPreview.model} · ${contextPreview.memory} · ${contextPreview.decks.join(', ') || 'no Deck'}` : responsibilityInspection?.fallback)}</div></div> : null}
+          {managerBinding && runtimeSnapshot ? <details className="mt-1 text-[9px] text-gray-400"><summary className="cursor-pointer text-cyan-300">Inspect responsibility</summary><div className="mt-1 grid grid-cols-2 gap-x-4"><span>Who: {responsibilityInspection?.principal}</span><span>What: {responsibilityInspection?.process} / {responsibilityInspection?.role}</span><span>Since: {responsibilityInspection?.since}</span><span>Permissions: {responsibilityInspection?.permissions.join(', ')}</span><span>Health: {responsibilityInspection?.status}</span><span>Fallback: {responsibilityInspection?.fallback}</span><span className="col-span-2">Sources: {contextPreview ? JSON.stringify(contextPreview.revisions) : 'runtime profile incomplete'}</span></div></details> : null}
+          {state.executionContext ? <div className="mt-1 text-[9px] text-cyan-300">RUN SNAPSHOT · {state.executionContext.snapshotId || 'defaults'} · {state.executionContext.principalLabel || state.executionContext.label} · {state.executionContext.model}</div> : null}
         </div>
       </header>
 

@@ -97,4 +97,4 @@ const getIntensityStyles = (index, pillarType) => {
 
 ## Validation
 *   **Visual Check**: Does the top card look "hot"? Do the bottom cards look "cool"?
-*   **Theme Check**: Does it fit the "Astros" dark/neon aesthetic? Yes.
+*   **Theme Check**: Does it fit the "Hapa Neoblade" dark/neon aesthetic? Yes.

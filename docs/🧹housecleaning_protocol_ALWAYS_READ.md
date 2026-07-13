@@ -310,7 +310,7 @@ When working in specific areas, also consult:
 
 | Area | Document | Purpose |
 |------|----------|---------|
-| Icons | `VALIDATION_PROTOCOL.md` | Verify from astrouxds.com |
+| Icons | `VALIDATION_PROTOCOL.md` | Verify Hapa Neoblade docs first; legacy icon debugging may consult astrouxds.com |
 | APIs | `VALIDATION_PROTOCOL.md` | Primary source validation |
 | Animation | `ANIME_ANIMATION_GUIDE.md` | Anime.js patterns |
 | White Screen | `ASTRO_ICONS_DEBUGGING.md` | Crash diagnosis |

@@ -43,13 +43,60 @@ import { LineageBadgePair } from '../components/cards/LineageBadge';
 import { useHand } from '../contexts/HandContext';
 import { useMediaDownload } from '../hooks/useMediaDownload';
 import type { CardIndexEntry } from '../types/cardIndexEntry';
+import {
+    hasCompleteCardContent,
+    mapIndexItemsToCardEntries,
+    sanitizeCardRecordForInspector,
+    toFileUrl,
+    toRenderableSrc,
+} from '../utils/cardLibraryNormalization';
+import {
+    buildCardLibrarySearchPayload,
+    fetchCardLibrarySearchPage,
+} from '../utils/cardLibrarySearchClient';
+import { buildCardLibraryInspectorModel, type CardLibraryInspectorActionId } from '../utils/cardLibraryInspector';
+import { getCardLibraryUxState, type CardLibraryUxAction } from '../utils/cardLibraryUxState';
+import { SendToNodeDialog } from '../components/p2p/SendToNodeDialog';
 
 const CARD_LIBRARY_CORE_NAME = 'card-library';
+type CardContentProfile = 'complete' | 'all';
+const DEFAULT_CONTENT_PROFILE: CardContentProfile = 'complete';
+type CardLibraryBackendPreference = 'auto' | 'local';
+type MasterFilterKey = 'types' | 'sources' | 'tags' | 'grades' | 'schemas' | 'validationStates' | 'mediaKinds';
+type CardLibraryGroupMode = 'none' | 'type' | 'source' | 'tag' | 'grade' | 'schema' | 'validation' | 'mediaKind' | 'relationshipClass';
+const CARD_LIBRARY_UX_ACTION_LABELS: Record<CardLibraryUxAction, string> = {
+    retry: 'Retry',
+    rebuildProjection: 'Rebuild',
+    clearFilters: 'Clear Filters',
+    openDiagnostics: 'Diagnostics',
+    useLocalFallback: 'Use Local',
+};
+const emptyMasterFilters = () => ({
+    types: [] as string[],
+    sources: [] as string[],
+    tags: [] as string[],
+    grades: [] as string[],
+    schemas: [] as string[],
+    validationStates: [] as string[],
+    mediaKinds: [] as string[],
+});
+const emptySearchFacets = () => ({
+    types: [],
+    sources: [],
+    tags: [],
+    grades: [],
+    schemas: [],
+    validationStates: [],
+    mediaKinds: [],
+});
 const INITIAL_FILTERS_HASH = JSON.stringify({
     search: '',
     sortBy: 'newest',
     filterTiers: [],
     filterTypes: [],
+    contentProfile: DEFAULT_CONTENT_PROFILE,
+    masterFilters: emptyMasterFilters(),
+    groupBy: 'none',
     activeSetId: null,
     representationMode: 'all',
 });
@@ -59,24 +106,6 @@ interface ModelInfo {
     displayName: string;
     description: string;
 }
-
-const toFileUrl = (p: string): string => {
-    if (!p) return '';
-    const normalized = String(p).trim().replace(/\\/g, '/');
-    if (normalized.startsWith('data:') || /^https?:\/\//i.test(normalized)) return normalized;
-    if (/^file:\/\//i.test(normalized)) {
-        return normalized.replace(/^file:\/{4,}/i, 'file:///');
-    }
-    if (normalized.startsWith('/')) return `file://${normalized}`;
-    return `file:///${normalized}`;
-};
-
-const toRenderableSrc = (p?: string | null): string | null => {
-    if (!p) return null;
-    const value = String(p).trim();
-    if (value.startsWith('data:') || /^https?:\/\//i.test(value)) return value;
-    return toFileUrl(value);
-};
 
 const VIDEO_THUMB_PLACEHOLDER = `data:image/svg+xml;utf8,${encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180"><rect width="240" height="180" fill="#0b1220"/><path d="M98 60 L160 90 L98 120 Z" fill="#7c3aed" opacity="0.9"/><rect x="16" y="140" width="208" height="20" fill="#111827" opacity="0.7"/></svg>`,
@@ -209,6 +238,7 @@ const CardLibrary: React.FC = () => {
     const indexMapRef = useRef<Map<string, CardIndexEntry>>(new Map());
     const requestMoreCallCountRef = useRef(0);
     const [selected, setSelected] = useState<CardIndexEntry | null>(null);
+    const [sendToNodeOpen, setSendToNodeOpen] = useState(false);
     const selectedRef = useRef<CardIndexEntry | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -233,6 +263,20 @@ const CardLibrary: React.FC = () => {
     const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'quality-high' | 'quality-low' | 'name-az' | 'name-za'>('newest');
     const [filterTiers, setFilterTiers] = useState<CardQualityTier[]>([]);
     const [filterTypes, setFilterTypes] = useState<CardType[]>([]);
+    const [contentProfile, setContentProfile] = useState<CardContentProfile>(DEFAULT_CONTENT_PROFILE);
+    const [masterFilters, setMasterFilters] = useState(emptyMasterFilters);
+    const [facetBuckets, setFacetBuckets] = useState(emptySearchFacets);
+    const [groupBy, setGroupBy] = useState<CardLibraryGroupMode>('none');
+    const [groupBuckets, setGroupBuckets] = useState<any[]>([]);
+    const [backendMeta, setBackendMeta] = useState<any>({
+        searchBackend: 'hypercore',
+        cacheState: 'local',
+        fallbackReason: '',
+        latencyMs: 0,
+    });
+    const [backendPreference, setBackendPreference] = useState<CardLibraryBackendPreference>('auto');
+    const backendPreferenceRef = useRef<CardLibraryBackendPreference>('auto');
+    const [savedFacetViews, setSavedFacetViews] = useState<any[]>([]);
     const [representationMode, setRepresentationMode] = useState<'all' | 'cards-only'>('all');
     const [showFilters, setShowFilters] = useState(false);
 
@@ -254,9 +298,22 @@ const CardLibrary: React.FC = () => {
     // Image Generation State
     const [imageGenState, setImageGenState] = useState<'idle' | 'crafting' | 'generating' | 'looping' | 'complete' | 'error'>('idle');
     const [imageGenError, setImageGenError] = useState<string | null>(null);
-    const [imageProvider, setImageProvider] = useState<'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media'>('hapa-ltx');
+    const [imageProvider, setImageProvider] = useState<'hapa-ltx' | 'openai-image' | 'gemini' | 'local-vision' | 'hapa-media'>('hapa-media');
     const [loopVideoProvider, setLoopVideoProvider] = useState<LoopVideoProvider>('hapa-ltx');
     const [localVisionStatus, setLocalVisionStatus] = useState<{ running: boolean }>({ running: false });
+
+    useEffect(() => {
+        window.electronAPI?.getGenerationTemplateSettings?.().then((generationSettings) => {
+            const imageTemplate = generationSettings.templates.find((item) => item.id === generationSettings.defaults.cms?.image);
+            const videoTemplate = generationSettings.templates.find((item) => item.id === generationSettings.defaults.cms?.video);
+            if (imageTemplate && ['hapa-ltx', 'openai-image', 'gemini', 'local-vision', 'hapa-media'].includes(imageTemplate.node)) {
+                setImageProvider(imageTemplate.node as typeof imageProvider);
+            }
+            if (videoTemplate && ['hapa-ltx', 'sora-2', 'sora-2-pro', 'xai-grok-imagine', 'openrouter-veo-3.1'].includes(videoTemplate.node)) {
+                setLoopVideoProvider(videoTemplate.node as LoopVideoProvider);
+            }
+        }).catch(() => undefined);
+    }, []);
 
     // Lightbox State (for full-screen image view)
     const [showLightbox, setShowLightbox] = useState(false);
@@ -272,6 +329,7 @@ const CardLibrary: React.FC = () => {
     const [hwVideoGenStatus, setHwVideoGenStatus] = useState<'idle' | 'generating' | 'complete' | 'error'>('idle');
     const [inspectorVideoPath, setInspectorVideoPath] = useState<string | null>(null);
     const [inspectorShowReveal, setInspectorShowReveal] = useState(false);
+    const [inspectorTab, setInspectorTab] = useState<'overview' | 'provenance' | 'raw'>('overview');
 
     // Compute density-based settings
     const gridCardHeight = useMemo(() => {
@@ -304,6 +362,7 @@ const CardLibrary: React.FC = () => {
     useEffect(() => {
         setInspectorVideoPath(null);
         setInspectorShowReveal(false);
+        setInspectorTab('overview');
     }, [selected?.cardId]);
 
     // React to UI mode changes - close inspector when mode changes to 'browse'
@@ -561,44 +620,7 @@ const CardLibrary: React.FC = () => {
         };
     };
 
-    const sanitizeCardRecord = (record: any): any => {
-        if (!record || typeof record !== 'object') return record;
-        const out: any = { ...record };
-
-        if (Array.isArray(out.attachments)) {
-            out.attachments = out.attachments.map((a: any) => {
-                if (!a || typeof a !== 'object') return a;
-                const next: any = { ...a };
-                delete next.dataUrl;
-                delete next.data;
-                delete next.base64;
-                return next;
-            });
-        }
-
-        if (out.image && typeof out.image === 'object') {
-            const next = { ...out.image };
-            delete (next as any).dataUrl;
-            delete (next as any).base64;
-            out.image = next;
-        }
-
-        if (out.video && typeof out.video === 'object') {
-            const next = { ...out.video };
-            delete (next as any).dataUrl;
-            delete (next as any).base64;
-            out.video = next;
-        }
-
-        if (out.audio && typeof out.audio === 'object') {
-            const next = { ...out.audio };
-            delete (next as any).dataUrl;
-            delete (next as any).base64;
-            out.audio = next;
-        }
-
-        return out;
-    };
+    const sanitizeCardRecord = sanitizeCardRecordForInspector;
 
     const hydrateSelectedCardRecord = useCallback(async (card: CardIndexEntry): Promise<CardIndexEntry> => {
         const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as any;
@@ -704,37 +726,90 @@ const CardLibrary: React.FC = () => {
         return enriched;
     }, []);
 
-    const mapIndexItemsToEntries = useCallback((items: any[]): CardIndexEntry[] => {
-        return items
-            .map((data: any) => {
-                const cardId = String(data?.cardId || '');
-                if (!cardId) return null;
-                return {
-                    cardId,
-                    cardType: data?.cardType,
-                    name: typeof data?.name === 'string' ? data.name : undefined,
-                    createdAt: typeof data?.createdAt === 'string' ? data.createdAt : '',
-                    coreName: typeof data?.coreName === 'string' ? data.coreName : data?.cardId,
-                    coreKey: typeof data?.coreKey === 'string' ? data.coreKey : undefined,
-                    coreDiscoveryKey: typeof data?.coreDiscoveryKey === 'string' ? data.coreDiscoveryKey : undefined,
-                    thumbnail: typeof data?.thumbnail === 'string' ? toRenderableSrc(data.thumbnail) || undefined : undefined,
-                    mediaKind: data?.mediaKind,
-                    mediaLocalPath: typeof data?.mediaLocalPath === 'string' ? data.mediaLocalPath : undefined,
-                    mediaRemoteUrl: typeof data?.mediaRemoteUrl === 'string' ? toRenderableSrc(data.mediaRemoteUrl) || undefined : undefined,
-                    representativeThumbnail: typeof data?.representativeThumbnail === 'string' ? toRenderableSrc(data.representativeThumbnail) || undefined : undefined,
-                    representativeMediaLocalPath: typeof data?.representativeMediaLocalPath === 'string' ? data.representativeMediaLocalPath : undefined,
-                    representativeMediaKind: typeof data?.representativeMediaKind === 'string' ? data.representativeMediaKind : undefined,
-                    parentCardId: typeof data?.parentCardId === 'string' ? data.parentCardId : undefined,
-                    provider: typeof data?.provider === 'string' ? data.provider : undefined,
-                    model: typeof data?.model === 'string' ? data.model : undefined,
-                    tier: typeof data?.tier === 'number' ? data.tier : undefined,
-                    memberOfSets: Array.isArray(data?.memberOfSets) ? data.memberOfSets : undefined,
-                    containedCards: Array.isArray(data?.containedCards) ? data.containedCards : undefined,
-                    containedCardCount: typeof data?.containedCardCount === 'number' ? data.containedCardCount : undefined,
-                    raw: data,
-                } as CardIndexEntry;
-            })
-            .filter(Boolean) as CardIndexEntry[];
+    const mapIndexItemsToEntries = useCallback(
+        (items: unknown[]): CardIndexEntry[] => mapIndexItemsToCardEntries(items),
+        [],
+    );
+
+    const buildBackendFilters = useCallback(() => ({
+        ...masterFilters,
+        filterTypes,
+        contentProfile,
+    }), [contentProfile, filterTypes, masterFilters]);
+
+    const updateSearchResponseMeta = useCallback((res: any) => {
+        if (res?.facets) setFacetBuckets(res.facets);
+        if (Array.isArray(res?.groups)) setGroupBuckets(res.groups);
+        setBackendMeta({
+            searchBackend: res?.searchBackend || res?.backend || 'hypercore',
+            cacheState: res?.cacheState || 'local',
+            fallbackReason: res?.fallbackReason || '',
+            latencyMs: typeof res?.latencyMs === 'number' ? res.latencyMs : 0,
+            truthState: res?.truthState || (res?.searchBackend === 'overwind' ? 'overwind-acknowledged' : 'local-stale'),
+            offline: res?.offline === true,
+            staleAsOf: res?.staleAsOf || '',
+            asOfWatermark: res?.asOfWatermark,
+            originWatermark: res?.originWatermark,
+            consistencyState: res?.consistencyState || '',
+            servingBackend: res?.servingBackend || '',
+        });
+    }, []);
+
+    const toggleMasterFilter = useCallback((key: MasterFilterKey, value: string) => {
+        const clean = String(value || '').trim();
+        if (!clean) return;
+        setMasterFilters((prev) => {
+            const current = Array.isArray(prev[key]) ? prev[key] : [];
+            const exists = current.some((item) => item.toLowerCase() === clean.toLowerCase());
+            return {
+                ...prev,
+                [key]: exists ? current.filter((item) => item.toLowerCase() !== clean.toLowerCase()) : [...current, clean],
+            };
+        });
+    }, []);
+
+    useEffect(() => {
+        try {
+            const raw = localStorage.getItem('hapa.cardLibrary.savedFacetViews');
+            const parsed = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(parsed)) setSavedFacetViews(parsed.slice(0, 8));
+        } catch {
+            setSavedFacetViews([]);
+        }
+    }, []);
+
+    const persistSavedFacetViews = useCallback((views: any[]) => {
+        const next = views.slice(0, 8);
+        setSavedFacetViews(next);
+        try {
+            localStorage.setItem('hapa.cardLibrary.savedFacetViews', JSON.stringify(next));
+        } catch {}
+    }, []);
+
+    const saveCurrentFacetView = useCallback(() => {
+        const label = `${groupBy === 'none' ? 'Library' : groupBy} view ${savedFacetViews.length + 1}`;
+        persistSavedFacetViews([
+            {
+                id: `${Date.now()}`,
+                label,
+                search,
+                sortBy,
+                contentProfile,
+                masterFilters,
+                groupBy,
+            },
+            ...savedFacetViews,
+        ]);
+    }, [contentProfile, groupBy, masterFilters, persistSavedFacetViews, savedFacetViews, search, sortBy]);
+
+    const applySavedFacetView = useCallback((view: any) => {
+        if (!view || typeof view !== 'object') return;
+        setSearch(typeof view.search === 'string' ? view.search : '');
+        setSortBy(view.sortBy || 'newest');
+        setContentProfile(view.contentProfile === 'all' ? 'all' : DEFAULT_CONTENT_PROFILE);
+        setMasterFilters(view.masterFilters && typeof view.masterFilters === 'object' ? { ...emptyMasterFilters(), ...view.masterFilters } : emptyMasterFilters());
+        setGroupBy(view.groupBy || 'none');
+        setShowFilters(true);
     }, []);
 
     const fetchPage = useCallback(
@@ -743,19 +818,23 @@ const CardLibrary: React.FC = () => {
                 throw new Error('Card Library requires the Electron backend.');
             }
             const api = (window as any).electronAPI as any;
-            if (!api?.nexusIndexPage) {
+            if (!api?.cardLibrarySearch && !api?.nexusIndexPage) {
                 throw new Error('Card Library requires the Electron backend.');
             }
 
-            const res = await api.nexusIndexPage({
+            const res = await fetchCardLibrarySearchPage(api, buildCardLibrarySearchPayload({
                 coreName: CARD_LIBRARY_CORE_NAME,
                 cursor,
                 limit,
-                direction: 'reverse',
                 search: search.trim() || undefined,
                 sortBy,
                 filterTypes,
-            });
+                filters: buildBackendFilters(),
+                contentProfile,
+                groupBy,
+                backend: backendPreferenceRef.current || backendPreference,
+            }));
+            updateSearchResponseMeta(res);
 
             const items = Array.isArray(res?.items) ? res.items : [];
             const entries = mapIndexItemsToEntries(items);
@@ -771,7 +850,7 @@ const CardLibrary: React.FC = () => {
                 totalLength: tl,
             };
         },
-        [filterTypes, mapIndexItemsToEntries, search, sortBy],
+        [backendPreference, buildBackendFilters, contentProfile, filterTypes, groupBy, mapIndexItemsToEntries, search, sortBy, updateSearchResponseMeta],
     );
 
     const prefetchNextForPage = useCallback(
@@ -916,10 +995,13 @@ const CardLibrary: React.FC = () => {
             sortBy,
             filterTiers: [...filterTiers].sort(),
             filterTypes: [...filterTypes].sort(),
+            contentProfile,
+            masterFilters,
+            groupBy,
             activeSetId,
             representationMode,
         });
-    }, [search, sortBy, filterTiers, filterTypes, activeSetId, representationMode]);
+    }, [search, sortBy, filterTiers, filterTypes, contentProfile, masterFilters, groupBy, activeSetId, representationMode]);
 
     useEffect(() => {
         if (!USE_PAGINATION) return;
@@ -934,13 +1016,15 @@ const CardLibrary: React.FC = () => {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [USE_PAGINATION, computeFiltersHash, filtersHash, loadPage]);
 
-    const loadCards = async (preferredCardId?: string | null) => {
+    const loadCards = async (preferredCardId?: string | null, backendOverride?: CardLibraryBackendPreference) => {
         if (typeof window === 'undefined' || !window.electronAPI) {
             setError('Card Library requires the Electron backend.');
             return;
         }
 
         const api = (window as any).electronAPI as any;
+        const hadCardsBeforeLoad = cards.length > 0;
+        const requestedBackend = backendOverride || backendPreferenceRef.current || backendPreference;
 
         let shouldUsePagination = USE_PAGINATION;
         try {
@@ -959,7 +1043,7 @@ const CardLibrary: React.FC = () => {
             setPages({});
             setPageCursor(0);
             setTotalLength(null);
-            setCards([]);
+            if (!hadCardsBeforeLoad) setCards([]);
             try {
                 const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalPageSize: 120 };
                 const ps = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
@@ -973,31 +1057,35 @@ const CardLibrary: React.FC = () => {
         }
 
         // Progressive / incremental path (preferred)
-        if (USE_PROGRESSIVE_LOADING && api.nexusIndexPage) {
+        if (USE_PROGRESSIVE_LOADING && (api.cardLibrarySearch || api.nexusIndexPage)) {
             setLoading(true);
             setError(null);
-            setCards([]);
+            if (!hadCardsBeforeLoad) setCards([]);
             setIndexHasMore(false);
             setIndexCursor(undefined);
             setIndexTotalLength(null);
             setIsFetchingMore(false);
             indexMapRef.current = new Map();
-            if (!preferredCardId) {
+            if (!preferredCardId && !hadCardsBeforeLoad) {
                 setSelected(null);
             }
 
             try {
                 const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalRenderCap: 1000, globalPageSize: 120 };
                 const pageSize = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
-	                const res = await api.nexusIndexPage({
-	                    coreName: CARD_LIBRARY_CORE_NAME,
-	                    cursor: undefined,
-	                    limit: pageSize,
-	                    direction: 'reverse',
-	                    search: search.trim() || undefined,
-	                    sortBy,
-	                    filterTypes,
-	                });
+                const res = await fetchCardLibrarySearchPage(api, buildCardLibrarySearchPayload({
+                    coreName: CARD_LIBRARY_CORE_NAME,
+                    cursor: undefined,
+                    limit: pageSize,
+                    search: search.trim() || undefined,
+                    sortBy,
+                    filterTypes,
+                    filters: buildBackendFilters(),
+                    contentProfile,
+                    groupBy,
+                    backend: requestedBackend,
+                }));
+                updateSearchResponseMeta(res);
 
                 const items = Array.isArray(res?.items) ? res.items : [];
                 const nextCursor =
@@ -1167,20 +1255,23 @@ const CardLibrary: React.FC = () => {
     const refreshIndexHead = useCallback(async (preferredCardId?: string | null) => {
         if (typeof window === 'undefined' || !window.electronAPI) return;
         const api = (window as any).electronAPI as any;
-        if (!USE_PROGRESSIVE_LOADING || !api?.nexusIndexPage) return;
+        if (!USE_PROGRESSIVE_LOADING || (!api?.cardLibrarySearch && !api?.nexusIndexPage)) return;
 
         try {
             const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalRenderCap: 1000, globalPageSize: 120 };
             const pageSize = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
-            const res = await api.nexusIndexPage({
+            const res = await fetchCardLibrarySearchPage(api, buildCardLibrarySearchPayload({
 	                coreName: CARD_LIBRARY_CORE_NAME,
 	                cursor: undefined,
 	                limit: pageSize,
-	                direction: 'reverse',
-	                search: search.trim() || undefined,
-	                sortBy,
-	                filterTypes,
-	            });
+		                search: search.trim() || undefined,
+		                sortBy,
+		                filterTypes,
+		                filters: buildBackendFilters(),
+		                contentProfile,
+		                groupBy,
+		            }));
+            updateSearchResponseMeta(res);
 
             const items = Array.isArray(res?.items) ? res.items : [];
             const totalLength = typeof res?.totalLength === 'number' ? res.totalLength : null;
@@ -1207,7 +1298,7 @@ const CardLibrary: React.FC = () => {
             }
         } catch {
         }
-	    }, [filterTypes, mapIndexItemsToEntries, search, sortBy]);
+		    }, [buildBackendFilters, contentProfile, filterTypes, groupBy, mapIndexItemsToEntries, search, sortBy, updateSearchResponseMeta]);
 
     const refreshCardFromBackend = useCallback(async (cardId: string) => {
         if (!cardId) return;
@@ -1306,7 +1397,7 @@ const CardLibrary: React.FC = () => {
     const requestMoreCards = useCallback(async () => {
         if (typeof window === 'undefined' || !window.electronAPI) return;
         const api = (window as any).electronAPI as any;
-        if (!USE_PROGRESSIVE_LOADING || !api?.nexusIndexPage) return;
+        if (!USE_PROGRESSIVE_LOADING || (!api?.cardLibrarySearch && !api?.nexusIndexPage)) return;
 
         requestMoreCallCountRef.current += 1;
         const attemptNo = requestMoreCallCountRef.current;
@@ -1337,15 +1428,18 @@ const CardLibrary: React.FC = () => {
             setIsFetchingMore(true);
             const settings = api.nexusGetSettings ? await api.nexusGetSettings() : { globalPageSize: 120 };
             const pageSize = typeof settings?.globalPageSize === 'number' ? settings.globalPageSize : 120;
-	            const res = await api.nexusIndexPage({
+	            const res = await fetchCardLibrarySearchPage(api, buildCardLibrarySearchPayload({
 	                coreName: CARD_LIBRARY_CORE_NAME,
 	                cursor: indexCursor,
 	                limit: pageSize,
-	                direction: 'reverse',
-	                search: search.trim() || undefined,
-	                sortBy,
-	                filterTypes,
-	            });
+		                search: search.trim() || undefined,
+		                sortBy,
+		                filterTypes,
+		                filters: buildBackendFilters(),
+		                contentProfile,
+		                groupBy,
+		            }));
+            updateSearchResponseMeta(res);
 
             const items = Array.isArray(res?.items) ? res.items : [];
             const offset = typeof indexCursor === 'number' ? indexCursor : 0;
@@ -1400,7 +1494,7 @@ const CardLibrary: React.FC = () => {
         } finally {
             setIsFetchingMore(false);
         }
-	    }, [filterTypes, indexCursor, indexHasMore, isFetchingMore, mapIndexItemsToEntries, search, sortBy]);
+	    }, [buildBackendFilters, contentProfile, filterTypes, groupBy, indexCursor, indexHasMore, isFetchingMore, mapIndexItemsToEntries, search, sortBy, updateSearchResponseMeta]);
 
     const loadGeminiModels = useCallback(async () => {
         if (!window.electronAPI || !window.electronAPI.listGeminiModels) return;
@@ -1584,6 +1678,10 @@ const CardLibrary: React.FC = () => {
         : null;
     const selectedWormholeIngest: any = selectedWormhole && selectedWormhole.ingest;
     const selectedWormholeProcessing: any = selectedWormhole && selectedWormhole.processing;
+    const selectedInspector = useMemo(
+        () => (selected ? buildCardLibraryInspectorModel(selected) : null),
+        [selected],
+    );
 
     const runWormholeStep = async (step: 'summarization' | 'keyTerms' | 'wikiUpdate') => {
         if (!selected || !selected.cardRecord) {
@@ -2121,6 +2219,10 @@ const CardLibrary: React.FC = () => {
             result = result.filter((c) => !isConsolidatedChildCard(c));
         }
 
+        if (contentProfile === 'complete') {
+            result = result.filter(hasCompleteCardContent);
+        }
+
         // Text search filter
         if (search) {
             const q = search.toLowerCase();
@@ -2168,9 +2270,46 @@ const CardLibrary: React.FC = () => {
         });
 
         return result;
-    }, [cards, search, filterTiers, filterTypes, sortBy, activeSetId, activeSetCardIds, representationMode, isConsolidatedChildCard]);
+    }, [cards, search, filterTiers, filterTypes, contentProfile, sortBy, activeSetId, activeSetCardIds, representationMode, isConsolidatedChildCard]);
 
     const displayCards = useMemo(() => filteredCards, [filteredCards]);
+    const activeMasterFilterCount = useMemo(
+        () => Object.values(masterFilters).reduce((sum: number, values: any) => sum + (Array.isArray(values) ? values.length : 0), 0),
+        [masterFilters],
+    );
+    const hasActiveLibraryFilters =
+        contentProfile !== 'all' ||
+        filterTiers.length > 0 ||
+        filterTypes.length > 0 ||
+        activeMasterFilterCount > 0 ||
+        groupBy !== 'none';
+
+    const facetSections = useMemo(() => [
+        { key: 'types' as MasterFilterKey, label: 'Type', buckets: facetBuckets.types || [] },
+        { key: 'sources' as MasterFilterKey, label: 'Source', buckets: facetBuckets.sources || [] },
+        { key: 'tags' as MasterFilterKey, label: 'Tag', buckets: facetBuckets.tags || [] },
+        { key: 'grades' as MasterFilterKey, label: 'Grade', buckets: facetBuckets.grades || [] },
+        { key: 'schemas' as MasterFilterKey, label: 'Schema', buckets: facetBuckets.schemas || [] },
+        { key: 'validationStates' as MasterFilterKey, label: 'State', buckets: facetBuckets.validationStates || [] },
+        { key: 'mediaKinds' as MasterFilterKey, label: 'Media', buckets: facetBuckets.mediaKinds || [] },
+    ], [facetBuckets]);
+
+    const activeMasterChips = useMemo(() => (
+        Object.entries(masterFilters).flatMap(([key, values]) =>
+            (Array.isArray(values) ? values : []).map((value) => ({ key: key as MasterFilterKey, value }))
+        )
+    ), [masterFilters]);
+
+    const groupModeOptions = [
+        { value: 'none', label: 'None' },
+        { value: 'source', label: 'Source' },
+        { value: 'type', label: 'Type' },
+        { value: 'grade', label: 'Grade' },
+        { value: 'schema', label: 'Schema' },
+        { value: 'validation', label: 'State' },
+        { value: 'mediaKind', label: 'Media' },
+        { value: 'relationshipClass', label: 'Relation' },
+    ];
 
     const pagingView = useMemo(() => {
         if (!USE_PAGINATION) {
@@ -2223,6 +2362,174 @@ const CardLibrary: React.FC = () => {
     const { pageNumber, pageCount, showingA, showingB, currentHasMore, nextCursorValue, canGoPrev, canGoNext } = pagingView;
 
     const gridHeightStyle = useMemo(() => ({ height: 'calc(100vh - 220px)' }), []);
+    const libraryUxState = useMemo(() => getCardLibraryUxState({
+        loading,
+        error,
+        cardsLength: cards.length,
+        totalLength: USE_PAGINATION ? totalLength : indexTotalLength,
+        searchBackend: backendMeta.searchBackend,
+        cacheState: backendMeta.cacheState,
+        fallbackReason: backendMeta.fallbackReason,
+        latencyMs: backendMeta.latencyMs,
+        indexIncomplete: backendMeta.fallbackReason === 'sqlite_projection_catching_up',
+        activeFilterCount: activeMasterFilterCount + filterTiers.length + filterTypes.length + (search.trim() ? 1 : 0),
+    }), [USE_PAGINATION, activeMasterFilterCount, backendMeta, cards.length, error, filterTiers.length, filterTypes.length, indexTotalLength, loading, search, totalLength]);
+    const setLibraryBackendPreference = useCallback((preference: CardLibraryBackendPreference) => {
+        backendPreferenceRef.current = preference;
+        setBackendPreference(preference);
+    }, []);
+
+    const runLibraryUxAction = useCallback(async (action: CardLibraryUxAction) => {
+        if (action === 'retry') {
+            setLibraryBackendPreference('auto');
+            await loadCards(selected?.cardId || null, 'auto');
+            return;
+        }
+        if (action === 'useLocalFallback') {
+            setLibraryBackendPreference('local');
+            await loadCards(selected?.cardId || null, 'local');
+            return;
+        }
+        if (action === 'rebuildProjection') {
+            try {
+                setLoading(true);
+                await window.electronAPI?.persistenceRebuildCardLibraryIndex?.();
+                await loadCards(selected?.cardId || null);
+            } finally {
+                setLoading(false);
+            }
+            return;
+        }
+        if (action === 'clearFilters') {
+            setSearch('');
+            setFilterTiers([]);
+            setFilterTypes([]);
+            setMasterFilters(emptyMasterFilters());
+            setGroupBy('none');
+            setContentProfile(DEFAULT_CONTENT_PROFILE);
+            return;
+        }
+        if (action === 'openDiagnostics') {
+            setShowFilters(true);
+            try {
+                console.log('[CardLibrary diagnostics]', { backendMeta, backendPreference, libraryUxState });
+            } catch {}
+        }
+    }, [backendMeta, backendPreference, libraryUxState, loadCards, selected, setLibraryBackendPreference]);
+
+    const runInspectorAction = useCallback(async (action: CardLibraryInspectorActionId) => {
+        if (!selected || !selectedInspector) return;
+        if (action === 'copyIds') {
+            const payload = {
+                cardId: selectedInspector.cardId,
+                masterCardId: selectedInspector.masterCardId,
+                stableKey: selectedInspector.stableKey,
+                coreName: selected.coreName,
+                sourceMode: selectedInspector.sourceMode,
+            };
+            await navigator.clipboard?.writeText(JSON.stringify(payload, null, 2));
+            return;
+        }
+        if (action === 'copySourcePath') {
+            if (!selectedInspector.primarySourcePath) return;
+            await navigator.clipboard?.writeText(selectedInspector.primarySourcePath);
+            return;
+        }
+        if (action === 'openSourcePath') {
+            if (!selectedInspector.primarySourcePath) return;
+            if (window.electronAPI?.cardLibraryOpenSourcePath) {
+                await window.electronAPI.cardLibraryOpenSourcePath({ path: selectedInspector.primarySourcePath });
+            } else {
+                await navigator.clipboard?.writeText(selectedInspector.primarySourcePath);
+            }
+            return;
+        }
+        if (action === 'rebuildProjection') {
+            await runLibraryUxAction('rebuildProjection');
+            return;
+        }
+        if (action === 'editLocalOverlay') {
+            if (selectedInspector.readOnly) {
+                setError('External master-ledger cards need promotion or a local overlay before tag/note edits.');
+                return;
+            }
+            if (!window.electronAPI?.cardLibraryLocalOverlaySave) {
+                setError('Local overlay save bridge is unavailable.');
+                return;
+            }
+            const tagText = window.prompt('Add local tags (comma separated)', '');
+            const note = window.prompt('Add a local note (optional)', '');
+            const gradeOverride = window.prompt('Grade override (optional)', '');
+            const addTags = String(tagText || '')
+                .split(',')
+                .map((tag) => tag.trim())
+                .filter(Boolean);
+            if (addTags.length === 0 && !note && !gradeOverride) return;
+            await window.electronAPI.cardLibraryLocalOverlaySave({
+                cardId: selectedInspector.cardId,
+                masterCardId: selectedInspector.masterCardId,
+                stableKey: selectedInspector.stableKey,
+                reason: 'inspector_local_edit',
+                addTags,
+                note: note || undefined,
+                gradeOverride: gradeOverride || undefined,
+                originalQualityGrade: selectedInspector.qualityGrade,
+                originalQualityEvaluation: selectedInspector.qualityEvaluation,
+                sourceRefs: selectedInspector.sourceRefs,
+            });
+            setError(null);
+            await refreshCardFromBackend(selected.cardId);
+            return;
+        }
+        if (action === 'promoteImport') {
+            if (!selectedInspector.readOnly) {
+                setError('This card is already local or promoted.');
+                return;
+            }
+            if (!window.electronAPI?.cardLibraryPromoteMasterCard) {
+                setError('Promotion bridge is unavailable.');
+                return;
+            }
+            const ok = window.confirm(`Promote ${selectedInspector.title} into a dev-proto card?`);
+            if (!ok) return;
+            const result = await window.electronAPI.cardLibraryPromoteMasterCard({
+                cardId: selectedInspector.cardId,
+                masterCardId: selectedInspector.masterCardId,
+                stableKey: selectedInspector.stableKey,
+                title: selectedInspector.title,
+                mediaKind: selected.mediaKind,
+                typeId: selectedInspector.typeId,
+                typeName: selectedInspector.typeName,
+                sourceGroups: selectedInspector.sourceGroups,
+                sourceRefs: selectedInspector.sourceRefs,
+                tags: selectedInspector.tags,
+                schemaVersions: selectedInspector.schemaVersions,
+                qualityGrade: selectedInspector.qualityGrade,
+                qualityRank: selectedInspector.qualityRank,
+                qualityEvaluation: selectedInspector.qualityEvaluation,
+                reason: 'inspector_promote_import',
+            });
+            setError(null);
+            await loadCards(result?.record?.cardId || selected.cardId);
+            return;
+        }
+        if (action === 'queueFollowup') {
+            const summary = `${selectedInspector.title} (${selectedInspector.cardId}) needs Card Library follow-up.`;
+            await navigator.clipboard?.writeText(summary);
+            if (window.electronAPI?.cardLibraryLocalOverlaySave && !selectedInspector.readOnly) {
+                await window.electronAPI.cardLibraryLocalOverlaySave({
+                    cardId: selectedInspector.cardId,
+                    masterCardId: selectedInspector.masterCardId,
+                    stableKey: selectedInspector.stableKey,
+                    reason: 'inspector_followup',
+                    note: summary,
+                    sourceRefs: selectedInspector.sourceRefs,
+                });
+                await refreshCardFromBackend(selected.cardId);
+            }
+            return;
+        }
+    }, [loadCards, refreshCardFromBackend, runLibraryUxAction, selected, selectedInspector]);
 
     useEffect(() => {
         try {
@@ -2235,7 +2542,11 @@ const CardLibrary: React.FC = () => {
                 cardsCount: cards.length,
                 loading,
                 error,
+                uxState: libraryUxState,
+                backendMeta,
+                backendPreference,
                 mode: USE_PAGINATION ? 'pagination' : 'legacy',
+                contentProfile,
                 prefetchNextReady: USE_PAGINATION ? !!pages.next : false,
                 prefetchNextCursor: USE_PAGINATION ? pages.next?.cursor ?? null : null,
             };
@@ -2270,6 +2581,9 @@ const CardLibrary: React.FC = () => {
         indexTotalLength,
         isFetchingMore,
         loading,
+        libraryUxState,
+        backendMeta,
+        backendPreference,
         pageCursor,
         pageSize,
         pages.current,
@@ -2281,6 +2595,7 @@ const CardLibrary: React.FC = () => {
         showingB,
         currentHasMore,
         nextCursorValue,
+        contentProfile,
     ]);
 
 	    // Calculate lineage (ancestors/descendants) for all cards
@@ -2538,6 +2853,7 @@ const CardLibrary: React.FC = () => {
                 originalPrompt: rec.mediaPrompts?.base_image || `Image of ${rec.name || selected.name}`,
                 cardName: rec.name || selected.name,
                 provider: loopVideoProvider,
+                workflow: 'hell-week',
             });
             setHwVideoGenStatus('complete');
 
@@ -2761,7 +3077,8 @@ const CardLibrary: React.FC = () => {
             const result = await window.electronAPI.generateImageForCard({
                 cardContext,
                 seriesContext,
-                provider: providerForRun
+                provider: providerForRun,
+                workflow: 'cms',
             });
 
             if (result.success && result.localPath) {
@@ -2905,6 +3222,7 @@ const CardLibrary: React.FC = () => {
                             cardName: imageCardRecord.title,
                             imageOrder: imageNumber - 1,
                             provider: loopVideoProvider,
+                            workflow: 'cms',
                         });
 
                         if (loopResult?.success) {
@@ -3057,6 +3375,7 @@ const CardLibrary: React.FC = () => {
                 cardName: img.isCard ? (img.label || `Image #${img.creationOrder + 1}`) : (selected.name || 'Untitled'),
                 imageOrder: img.creationOrder,
                 provider: loopVideoProvider,
+                workflow: 'cms',
             });
 
             if (result.success) {
@@ -3193,6 +3512,7 @@ const CardLibrary: React.FC = () => {
                 cardName: imageName,
                 imageOrder: imageCard.cardRecord?.generationIndex || 0,
                 provider: loopVideoProvider,
+                workflow: 'cms',
             });
 
             if (result.success) {
@@ -3605,6 +3925,25 @@ const CardLibrary: React.FC = () => {
                                 {loading ? 'Syncing...' : `${cards.length} Cards`}
                             </span>
                         </div>
+                        <div
+                            className={`hidden lg:flex items-center gap-2 rounded border px-2 py-1 text-[10px] font-mono uppercase ${
+                                libraryUxState.tone === 'error'
+                                    ? 'border-red-700 bg-red-950/30 text-red-200'
+                                    : libraryUxState.tone === 'degraded' || libraryUxState.tone === 'offline'
+                                      ? 'border-amber-700 bg-amber-950/20 text-amber-200'
+                                      : 'border-gray-700 bg-gray-950/50 text-gray-400'
+                            }`}
+                            title={`${libraryUxState.detail}${backendMeta.asOfWatermark != null ? ` · as-of ${backendMeta.asOfWatermark}/${backendMeta.originWatermark ?? '?'}` : ''}${backendMeta.staleAsOf ? ` · stale snapshot ${backendMeta.staleAsOf}` : ''}`}
+                        >
+                            <span>{libraryUxState.label}</span>
+                            <span className="text-cyan-300">{backendMeta.searchBackend || 'local'}</span>
+                            <span className={backendMeta.truthState === 'overwind-acknowledged' ? 'text-emerald-300' : 'text-amber-300'}>{backendMeta.truthState || 'local-stale'}</span>
+                            {backendPreference !== 'auto' && <span className="text-amber-300">{backendPreference}</span>}
+                            <span>{backendMeta.cacheState || 'warm'}</span>
+                            {typeof backendMeta.latencyMs === 'number' && (
+                                <span>{Math.round(backendMeta.latencyMs)}ms</span>
+                            )}
+                        </div>
                     </div>
 
                     <div className="flex items-center gap-3">
@@ -3622,12 +3961,12 @@ const CardLibrary: React.FC = () => {
                         </div>
                         <rux-button
                             onClick={() => setShowFilters(!showFilters)}
-                            icon="filter-list"
-                            secondary
-                            size="small"
-                            className={filterTiers.length > 0 || filterTypes.length > 0 ? 'ring-2 ring-purple-500' : ''}
-                        >
-                            Filter
+	                            icon="filter-list"
+	                            secondary
+	                            size="small"
+	                            className={hasActiveLibraryFilters ? 'ring-2 ring-purple-500' : ''}
+	                        >
+	                            Filter
                         </rux-button>
                         <rux-button
                             onClick={() => loadCards(selected?.cardId || null)}
@@ -3783,9 +4122,33 @@ const CardLibrary: React.FC = () => {
                             </select>
                         </div>
 
-                        <div className="h-4 w-px bg-gray-700"></div>
+	                        <div className="h-4 w-px bg-gray-700"></div>
 
-                        {/* Tier Filter */}
+	                        <div className="flex items-center gap-2">
+	                            <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">Profile:</span>
+	                            <div className="flex overflow-hidden rounded border border-gray-700 bg-gray-900">
+	                                {[
+	                                    { value: 'complete' as CardContentProfile, label: 'Complete' },
+	                                    { value: 'all' as CardContentProfile, label: 'All' },
+	                                ].map((profile) => (
+	                                    <button
+	                                        key={profile.value}
+	                                        type="button"
+	                                        onClick={() => setContentProfile(profile.value)}
+	                                        className={`px-2.5 py-1 text-[10px] font-bold uppercase transition-all ${contentProfile === profile.value
+	                                            ? 'bg-cyan-500/20 text-cyan-300'
+	                                            : 'text-gray-500 hover:text-gray-300'
+	                                            }`}
+	                                    >
+	                                        {profile.label}
+	                                    </button>
+	                                ))}
+	                            </div>
+	                        </div>
+
+	                        <div className="h-4 w-px bg-gray-700"></div>
+
+	                        {/* Tier Filter */}
                         <div className="flex items-center gap-2">
                             <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">Tier:</span>
                             <div className="flex gap-1">
@@ -3847,15 +4210,127 @@ const CardLibrary: React.FC = () => {
                             </div>
                         </div>
 
-                        {/* Clear Filters */}
-                        {(filterTiers.length > 0 || filterTypes.length > 0) && (
-                            <>
-                                <div className="h-4 w-px bg-gray-700"></div>
+                        <div className="h-4 w-px bg-gray-700"></div>
+
+                        <div className="flex items-center gap-2">
+                            <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">Group:</span>
+                            <div className="flex overflow-hidden rounded border border-gray-700 bg-gray-900">
+                                {groupModeOptions.map((mode) => (
+                                    <button
+                                        key={mode.value}
+                                        type="button"
+                                        onClick={() => setGroupBy(mode.value as CardLibraryGroupMode)}
+                                        className={`px-2 py-1 text-[10px] font-bold uppercase transition-all ${groupBy === mode.value
+                                            ? 'bg-purple-500/25 text-purple-200'
+                                            : 'text-gray-500 hover:text-gray-300'
+                                            }`}
+                                    >
+                                        {mode.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={saveCurrentFacetView}
+                                className="px-2 py-1 rounded border border-cyan-700/50 bg-cyan-950/30 text-[10px] font-bold uppercase tracking-wider text-cyan-300 hover:bg-cyan-900/40"
+                            >
+                                Save View
+                            </button>
+                            {savedFacetViews.slice(0, 3).map((view) => (
                                 <button
-                                    onClick={() => {
-                                        setFilterTiers([]);
-                                        setFilterTypes([]);
-                                    }}
+                                    key={view.id}
+                                    type="button"
+                                    onClick={() => applySavedFacetView(view)}
+                                    className="max-w-[110px] truncate px-2 py-1 rounded border border-gray-700 bg-gray-900 text-[10px] text-gray-300 hover:border-cyan-600"
+                                    title={view.label}
+                                >
+                                    {view.label}
+                                </button>
+                            ))}
+                        </div>
+
+                        {facetSections.map((section) => {
+                            const buckets = (section.buckets || []).slice(0, 8);
+                            if (buckets.length === 0) return null;
+                            return (
+                                <div key={section.key} className="flex items-center gap-2 min-w-0">
+                                    <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">{section.label}:</span>
+                                    <div className="flex gap-1 flex-wrap">
+                                        {buckets.map((bucket: any) => {
+                                            const value = bucket.label || bucket.id;
+                                            const active = (masterFilters[section.key] || []).some((item) => item.toLowerCase() === String(value).toLowerCase());
+                                            return (
+                                                <button
+                                                    key={`${section.key}:${bucket.id || value}`}
+                                                    type="button"
+                                                    onClick={() => toggleMasterFilter(section.key, value)}
+                                                    className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${active
+                                                        ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-500/60'
+                                                        : 'bg-gray-900 text-gray-500 hover:text-gray-200 border border-gray-800'
+                                                        }`}
+                                                    title={`${section.label}: ${value}`}
+                                                >
+                                                    <span className="max-w-[120px] truncate inline-block align-bottom">{value}</span>
+                                                    <span className="ml-1 opacity-60">{bucket.count}</span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            );
+                        })}
+
+                        {groupBuckets.length > 0 && (
+                            <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">Buckets:</span>
+                                <div className="flex gap-1 flex-wrap">
+                                    {groupBuckets.slice(0, 8).map((bucket: any) => (
+                                        <span
+                                            key={bucket.id}
+                                            className="px-2 py-0.5 rounded border border-purple-700/40 bg-purple-950/30 text-[10px] text-purple-200"
+                                        >
+                                            <span className="max-w-[140px] truncate inline-block align-bottom">{bucket.label}</span>
+                                            <span className="ml-1 opacity-60">{bucket.count}</span>
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {activeMasterChips.length > 0 && (
+                            <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">Active:</span>
+                                <div className="flex gap-1 flex-wrap">
+                                    {activeMasterChips.map((chip) => (
+                                        <button
+                                            key={`${chip.key}:${chip.value}`}
+                                            type="button"
+                                            onClick={() => toggleMasterFilter(chip.key, chip.value)}
+                                            className="px-2 py-0.5 rounded bg-cyan-500/15 text-[10px] text-cyan-200 hover:bg-cyan-500/25"
+                                            title={`Remove ${chip.value}`}
+                                        >
+                                            {chip.value} x
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Clear Filters */}
+	                        {(filterTiers.length > 0 || filterTypes.length > 0 || contentProfile !== DEFAULT_CONTENT_PROFILE || activeMasterFilterCount > 0 || groupBy !== 'none') && (
+	                            <>
+	                                <div className="h-4 w-px bg-gray-700"></div>
+	                                <button
+	                                    onClick={() => {
+	                                        setFilterTiers([]);
+	                                        setFilterTypes([]);
+	                                        setContentProfile(DEFAULT_CONTENT_PROFILE);
+	                                        setMasterFilters(emptyMasterFilters());
+	                                        setGroupBy('none');
+	                                    }}
                                     className="text-[10px] uppercase tracking-wider text-red-400 hover:text-red-300 font-bold"
                                 >
                                     Clear Filters
@@ -3904,9 +4379,54 @@ const CardLibrary: React.FC = () => {
 
                     <div className="w-full text-white h-full flex flex-col min-h-0 max-w-[1800px] mx-auto relative">
                         {error && (
-                            <div className="mb-6 p-4 bg-red-900/20 border border-red-500/30 rounded-lg flex items-center gap-3 text-red-300">
-                                <rux-icon icon="warning" size="small"></rux-icon>
-                                <span className="font-mono text-sm">{error}</span>
+                            <div className="mb-6 p-4 bg-red-900/20 border border-red-500/30 rounded-lg flex flex-col gap-3 text-red-300 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="flex items-start gap-3">
+                                    <rux-icon icon="warning" size="small"></rux-icon>
+                                    <div>
+                                        <div className="font-mono text-sm font-bold uppercase tracking-wider">{libraryUxState.label}</div>
+                                        <div className="mt-1 max-w-3xl text-xs text-red-200/80">{libraryUxState.detail}</div>
+                                    </div>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                    {libraryUxState.actions.map((action) => (
+                                        <button
+                                            key={action}
+                                            type="button"
+                                            onClick={() => void runLibraryUxAction(action)}
+                                            disabled={loading && action !== 'openDiagnostics'}
+                                            className="rounded border border-red-500/40 bg-red-950/40 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-red-100 transition-colors hover:bg-red-900/50 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                            {CARD_LIBRARY_UX_ACTION_LABELS[action]}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {!error && cards.length > 0 && (libraryUxState.tone === 'degraded' || libraryUxState.tone === 'offline') && (
+                            <div className="mb-4 rounded border border-amber-700/50 bg-amber-950/20 px-4 py-3 text-amber-100">
+                                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                                    <div className="flex items-start gap-3">
+                                        <rux-icon icon="warning" size="small" className="text-amber-300"></rux-icon>
+                                        <div>
+                                            <div className="font-mono text-xs font-bold uppercase tracking-wider">{libraryUxState.label}</div>
+                                            <div className="mt-1 text-xs text-amber-100/75">{libraryUxState.detail}</div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        {libraryUxState.actions.map((action) => (
+                                            <button
+                                                key={action}
+                                                type="button"
+                                                onClick={() => void runLibraryUxAction(action)}
+                                                disabled={loading && action !== 'openDiagnostics'}
+                                                className="rounded border border-amber-600/40 bg-amber-950/40 px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-100 transition-colors hover:bg-amber-900/40 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                                {CARD_LIBRARY_UX_ACTION_LABELS[action]}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
                             </div>
                         )}
 
@@ -3942,11 +4462,26 @@ const CardLibrary: React.FC = () => {
                             <div className="flex-1 flex flex-col items-center justify-center text-gray-500 gap-4">
                                 <rux-icon icon="sd-card-alert" size="large" className="opacity-20"></rux-icon>
                                 <div className="text-center">
-                                    <div className="text-lg font-medium text-gray-300">Memory Core Empty</div>
+                                    <div className="text-lg font-medium text-gray-300">{libraryUxState.label}</div>
                                     <div className="text-sm text-gray-500 mt-1">
-                                        No cards detected. Generate artifacts in Chat to populate the library.
+                                        {libraryUxState.detail}
                                     </div>
                                 </div>
+                                {libraryUxState.actions.length > 0 && (
+                                    <div className="flex flex-wrap items-center justify-center gap-2">
+                                        {libraryUxState.actions.map((action) => (
+                                            <button
+                                                key={action}
+                                                type="button"
+                                                onClick={() => void runLibraryUxAction(action)}
+                                                disabled={loading && action !== 'openDiagnostics'}
+                                                className="rounded border border-gray-700 bg-gray-900/80 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-300 transition-colors hover:border-cyan-600 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                                {CARD_LIBRARY_UX_ACTION_LABELS[action]}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         )}
 
@@ -4027,7 +4562,6 @@ const CardLibrary: React.FC = () => {
 	                                key={`pagination-${pageCursor}-${pageSize}`}
 	                                cards={displayCards}
 	                                onCardClick={(card, e) => handleCardClick(card, e)}
-	                                onCardDragStart={(e, card) => handleDragStart(e, card)}
 	                                getPortalColorMode={(card) => (card?.provider === 'revid' ? 'red' : 'blue')}
 	                                selectedCardId={selected?.cardId}
 	                                className="flex-1 min-h-0 h-full pb-10"
@@ -4058,7 +4592,6 @@ const CardLibrary: React.FC = () => {
                             <VirtualCardGrid
                                 cards={filteredCards}
                                 onCardClick={(card, e) => handleCardClick(card, e)}
-                                onCardDragStart={(e, card) => handleDragStart(e, card)}
                                 getPortalColorMode={(card) => (card?.provider === 'revid' ? 'red' : 'blue')}
                                 selectedCardId={selected?.cardId}
                                 className="flex-1 min-h-0 h-full pb-10"
@@ -4106,8 +4639,7 @@ const CardLibrary: React.FC = () => {
                                         return (
                                             <div
                                                 key={card.cardId + card.createdAt}
-                                                draggable
-                                                onDragStart={(e) => handleDragStart(e, card)}
+                                                draggable={false}
                                                 onClick={(e) => handleCardClick(card, e)}
                                                 className={`group relative bg-gray-900/40 border-2 rounded-lg cursor-grab active:cursor-grabbing hover:scale-[1.02] transition-all duration-300 flex flex-col overflow-hidden ${selected?.cardId === card.cardId ? 'card-selected' : ''} ${isSetCard || isMergedSet ? setCardClasses : `${quality.borderClass} ${quality.glowClass}`}`}
                                             >
@@ -4552,7 +5084,7 @@ const CardLibrary: React.FC = () => {
                                                     </div>
                                                 ) : (
                                                     <div className="group flex items-center gap-4">
-                                                        <h1 className="text-3xl font-bold text-white tracking-tight drop-shadow-[0_0_10px_rgba(255,255,255,0.2)]">{selected.name || 'UNKNOWN ENTITY'}</h1>
+                                                        <h1 className="text-3xl font-bold text-white tracking-tight drop-shadow-[0_0_10px_rgba(255,255,255,0.2)]">{selectedInspector?.title || selected.name || 'UNKNOWN ENTITY'}</h1>
                                                         <button
                                                             onClick={() => setIsEditingName(true)}
                                                             className="opacity-0 group-hover:opacity-100 text-cyan-500 hover:text-cyan-300 transition-opacity"
@@ -4572,6 +5104,269 @@ const CardLibrary: React.FC = () => {
                                                 </div>
                                             </div>
 
+                                            {selectedInspector && (
+                                                <div className="space-y-5">
+                                                    <div className="flex flex-wrap gap-2 border-b border-gray-800 pb-2">
+                                                        {[
+                                                            { id: 'overview', label: 'Overview' },
+                                                            { id: 'provenance', label: 'Provenance' },
+                                                            { id: 'raw', label: 'Raw JSON' },
+                                                        ].map((tab) => (
+                                                            <button
+                                                                key={tab.id}
+                                                                type="button"
+                                                                onClick={() => setInspectorTab(tab.id as any)}
+                                                                className={`rounded border px-3 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors ${inspectorTab === tab.id
+                                                                    ? 'border-cyan-500/60 bg-cyan-950/40 text-cyan-200'
+                                                                    : 'border-gray-700 bg-gray-900/70 text-gray-500 hover:text-gray-300'
+                                                                    }`}
+                                                            >
+                                                                {tab.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+
+                                                    <div className="rounded-lg border border-cyan-900/30 bg-gray-900/40 p-4">
+                                                        <div className="flex flex-wrap items-center justify-between gap-3">
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <span className={`rounded border px-2 py-1 text-[10px] font-bold uppercase tracking-wider ${selectedInspector.readOnly
+                                                                    ? 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+                                                                    : 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                                                                    }`}>
+                                                                    {selectedInspector.sourceLabel}
+                                                                </span>
+                                                                <span className="rounded border border-gray-700 bg-gray-950/70 px-2 py-1 text-[10px] font-mono uppercase text-gray-400">
+                                                                    {selectedInspector.readOnly ? 'Read Only' : 'Editable Surface'}
+                                                                </span>
+                                                                {selectedInspector.qualityGrade && (
+                                                                    <span className="rounded border border-purple-700/50 bg-purple-950/30 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-purple-200">
+                                                                        {selectedInspector.qualityGrade}
+                                                                    </span>
+                                                                )}
+                                                                {selectedInspector.validationState && (
+                                                                    <span className="rounded border border-cyan-700/50 bg-cyan-950/30 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-cyan-200">
+                                                                        {selectedInspector.validationState}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div className="flex flex-wrap gap-2">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setSendToNodeOpen(true)}
+                                                                    className="rounded border border-cyan-700 bg-cyan-950/30 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-cyan-200 transition-colors hover:border-cyan-400 hover:text-white"
+                                                                    data-p2p-send-card={selected.cardId}
+                                                                >
+                                                                    Send to node
+                                                                </button>
+                                                                {selectedInspector.actions.map((action) => (
+                                                                    <button
+                                                                        key={action.id}
+                                                                        type="button"
+                                                                        onClick={() => void runInspectorAction(action.id)}
+                                                                        disabled={!action.enabled}
+                                                                        title={action.reason || action.label}
+                                                                        className="rounded border border-gray-700 bg-gray-950/70 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-gray-300 transition-colors hover:border-cyan-600 hover:text-cyan-200 disabled:cursor-not-allowed disabled:opacity-45"
+                                                                    >
+                                                                        {action.label}
+                                                                    </button>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+
+                                                        <div className="mt-4 grid grid-cols-2 gap-3 text-xs lg:grid-cols-4">
+                                                            {[
+                                                                { label: 'Master ID', value: selectedInspector.masterCardId || selectedInspector.cardId },
+                                                                { label: 'Stable Key', value: selectedInspector.stableKey || 'none' },
+                                                                { label: 'Type', value: selectedInspector.typeName || selectedInspector.typeId || 'Unknown' },
+                                                                { label: 'Sources', value: selectedInspector.sourceGroups.length ? selectedInspector.sourceGroups.join(', ') : 'local' },
+                                                            ].map((item) => (
+                                                                <div key={item.label} className="min-w-0 rounded border border-gray-800 bg-black/20 p-3">
+                                                                    <div className="text-[9px] font-bold uppercase tracking-wider text-gray-500">{item.label}</div>
+                                                                    <div className="mt-1 truncate font-mono text-gray-300" title={item.value}>{item.value}</div>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+
+                                                        {(selectedInspector.tags.length > 0 || selectedInspector.schemaVersions.length > 0) && (
+                                                            <div className="mt-4 flex flex-wrap gap-2">
+                                                                {selectedInspector.tags.slice(0, 12).map((tag) => (
+                                                                    <span key={`tag:${tag}`} className="rounded bg-cyan-500/10 px-2 py-0.5 text-[10px] text-cyan-200">
+                                                                        {tag}
+                                                                    </span>
+                                                                ))}
+                                                                {selectedInspector.schemaVersions.slice(0, 4).map((schema) => (
+                                                                    <span key={`schema:${schema}`} className="rounded bg-purple-500/10 px-2 py-0.5 text-[10px] text-purple-200">
+                                                                        {schema}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            )}
+
+                                            {inspectorTab === 'provenance' && selectedInspector && (
+                                                <div className="space-y-6">
+                                                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-teal-300">
+                                                                <rux-icon icon="fingerprint" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Source Refs</h3>
+                                                            </div>
+                                                            <div className="space-y-2">
+                                                                {selectedInspector.sourceRefs.length > 0 ? selectedInspector.sourceRefs.slice(0, 8).map((ref, i) => (
+                                                                    <div key={`${ref.sourceId}:${ref.localId || i}`} className="rounded border border-gray-800 bg-black/20 p-3 text-xs">
+                                                                        <div className="flex items-center justify-between gap-2">
+                                                                            <span className="font-bold text-gray-200">{ref.sourceId}</span>
+                                                                            {ref.rawType && <span className="text-[10px] uppercase text-gray-500">{ref.rawType}</span>}
+                                                                        </div>
+                                                                        <div className="mt-1 font-mono text-gray-500">{ref.localId || 'no local id'}</div>
+                                                                        {(ref.path || ref.uri) && (
+                                                                            <div className="mt-1 truncate font-mono text-[10px] text-cyan-300" title={ref.path || ref.uri}>
+                                                                                {ref.path || ref.uri}
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                )) : (
+                                                                    <div className="text-sm italic text-gray-500">No source refs attached.</div>
+                                                                )}
+                                                            </div>
+                                                        </div>
+
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-purple-300">
+                                                                <rux-icon icon="verified" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Quality Evidence</h3>
+                                                            </div>
+                                                            <div className="grid grid-cols-2 gap-3 text-xs">
+                                                                <div className="rounded border border-gray-800 bg-black/20 p-3">
+                                                                    <div className="text-[9px] uppercase tracking-wider text-gray-500">Grade</div>
+                                                                    <div className="mt-1 font-mono text-gray-200">{selectedInspector.qualityGrade || 'none'}</div>
+                                                                </div>
+                                                                <div className="rounded border border-gray-800 bg-black/20 p-3">
+                                                                    <div className="text-[9px] uppercase tracking-wider text-gray-500">Rank</div>
+                                                                    <div className="mt-1 font-mono text-gray-200">{selectedInspector.qualityRank ?? 'none'}</div>
+                                                                </div>
+                                                            </div>
+                                                            {selectedInspector.qualityGateSummary.length > 0 && (
+                                                                <div className="mt-3 flex flex-wrap gap-2">
+                                                                    {selectedInspector.qualityGateSummary.map((gate) => (
+                                                                        <span
+                                                                            key={gate.gate}
+                                                                            className={`rounded px-2 py-0.5 text-[10px] ${gate.passed ? 'bg-emerald-500/15 text-emerald-200' : 'bg-amber-500/15 text-amber-200'}`}
+                                                                        >
+                                                                            {gate.gate}: {gate.passed ? 'pass' : 'open'}
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    </div>
+
+                                                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-amber-300">
+                                                                <rux-icon icon="warning" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Validation</h3>
+                                                            </div>
+                                                            <div className="text-xs text-gray-300">{selectedInspector.validationState || 'No validation state'}</div>
+                                                            {[...selectedInspector.validationWarnings, ...selectedInspector.validationMissing].slice(0, 8).map((item) => (
+                                                                <div key={item} className="mt-2 rounded border border-amber-700/30 bg-amber-950/20 px-2 py-1 text-xs text-amber-100">
+                                                                    {item}
+                                                                </div>
+                                                            ))}
+                                                        </div>
+
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-cyan-300">
+                                                                <rux-icon icon="perm-media" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Media Rollup</h3>
+                                                            </div>
+                                                            <div className="grid grid-cols-4 gap-2 text-center text-xs">
+                                                                {[
+                                                                    ['Images', selectedInspector.mediaCounts.imageCount],
+                                                                    ['Videos', selectedInspector.mediaCounts.videoCount],
+                                                                    ['Audio', selectedInspector.mediaCounts.audioCount],
+                                                                    ['Assets', selectedInspector.mediaCounts.assetCount],
+                                                                ].map(([label, count]) => (
+                                                                    <div key={label} className="rounded bg-black/20 p-2">
+                                                                        <div className="font-mono text-gray-200">{count}</div>
+                                                                        <div className="text-[9px] uppercase text-gray-500">{label}</div>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                            {selectedInspector.mediaSamples.slice(0, 3).map((sample, i) => (
+                                                                <div key={`${sample.path || sample.kind}:${i}`} className="mt-2 truncate font-mono text-[10px] text-gray-500" title={sample.path}>
+                                                                    {sample.kind || 'media'} {sample.path || sample.mime || ''}
+                                                                </div>
+                                                            ))}
+                                                        </div>
+
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-pink-300">
+                                                                <rux-icon icon="hub" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Relationships</h3>
+                                                            </div>
+                                                            <div className="grid grid-cols-2 gap-2 text-xs">
+                                                                <div className="rounded bg-black/20 p-2">
+                                                                    <div className="font-mono text-gray-200">{selectedInspector.relationshipCounts.inboundCount}</div>
+                                                                    <div className="text-[9px] uppercase text-gray-500">Inbound</div>
+                                                                </div>
+                                                                <div className="rounded bg-black/20 p-2">
+                                                                    <div className="font-mono text-gray-200">{selectedInspector.relationshipCounts.outboundCount}</div>
+                                                                    <div className="text-[9px] uppercase text-gray-500">Outbound</div>
+                                                                </div>
+                                                            </div>
+                                                            <div className="mt-3 flex flex-wrap gap-1">
+                                                                {selectedInspector.relationshipClasses.slice(0, 8).map((item) => (
+                                                                    <span key={item.label} className="rounded bg-pink-500/10 px-2 py-0.5 text-[10px] text-pink-200">
+                                                                        {item.label} {item.count}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {selectedInspector.overlays.length > 0 && (
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-emerald-300">
+                                                                <rux-icon icon="layers" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Overlays</h3>
+                                                            </div>
+                                                            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                                                                {selectedInspector.overlays.map((overlay) => (
+                                                                    <div key={overlay.key} className="rounded border border-gray-800 bg-black/20 p-3 text-xs">
+                                                                        <div className="font-bold text-gray-200">{overlay.label}</div>
+                                                                        <div className="mt-1 font-mono text-gray-500">{overlay.schemaVersion || overlay.key}</div>
+                                                                        {overlay.updatedAt && <div className="mt-1 text-[10px] text-gray-600">{overlay.updatedAt}</div>}
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    {selectedInspector.relationshipSamples.length > 0 && (
+                                                        <div className="rounded-lg border border-gray-800 bg-gray-900/40 p-4">
+                                                            <div className="mb-3 flex items-center gap-2 text-pink-300">
+                                                                <rux-icon icon="account-tree" size="small"></rux-icon>
+                                                                <h3 className="text-sm font-bold uppercase tracking-wider">Relationship Samples</h3>
+                                                            </div>
+                                                            <div className="space-y-2">
+                                                                {selectedInspector.relationshipSamples.map((sample, i) => (
+                                                                    <div key={`${sample.from || i}:${sample.to || ''}`} className="rounded border border-gray-800 bg-black/20 p-3 text-xs">
+                                                                        <span className="text-gray-400">{sample.fromTitle || sample.from || 'source'}</span>
+                                                                        <span className="px-2 text-pink-300">{sample.relation || sample.relationClass || 'related'}</span>
+                                                                        <span className="text-gray-200">{sample.toTitle || sample.to || 'target'}</span>
+                                                                    </div>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {inspectorTab === 'overview' && (
+                                                <>
                                             {/* Stats Matrix (Hell Week Only) */}
                                             {isHellWeekCard(selected) && (
                                                 <div>
@@ -5839,17 +6634,24 @@ const CardLibrary: React.FC = () => {
                                                     </div>
                                                 )}
                                             </div>
+                                                </>
+                                            )}
 
                                             {/* Raw Data Section */}
+                                            {inspectorTab === 'raw' && (
                                             <div className="space-y-2">
                                                 <div className="flex items-center gap-2 text-gray-500">
                                                     <rux-icon icon="code" size="small"></rux-icon>
                                                     <h3 className="font-bold uppercase tracking-wider text-xs">Raw Metadata</h3>
                                                 </div>
+                                                <div className="rounded border border-amber-700/40 bg-amber-950/20 p-3 text-xs text-amber-100">
+                                                    Raw records are shown only on this tab and use the existing inspector redaction pass for payload-like fields.
+                                                </div>
                                                 <pre className="bg-black/50 border border-gray-800 rounded-lg p-4 text-[10px] font-mono text-gray-400 overflow-x-auto max-h-60 custom-scrollbar">
-                                                    {JSON.stringify(selected.cardRecord || selected.raw, null, 2)}
+                                                    {JSON.stringify(sanitizeCardRecord(selected.cardRecord || selected.raw), null, 2)}
                                                 </pre>
                                             </div>
+                                            )}
                                         </div>
                                     </div>
                                 </div>
@@ -5913,6 +6715,13 @@ const CardLibrary: React.FC = () => {
 
 
             {/* Scroll Picker Modal */}
+            <SendToNodeDialog
+                open={sendToNodeOpen && !!selected}
+                onClose={() => setSendToNodeOpen(false)}
+                selection={{ cardIds: selected ? [selected.cardId] : [] }}
+                title={`Send ${selected?.name || 'card'} to node`}
+            />
+
             {showScrollPicker && selected && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
                     <div className="bg-gray-900 border border-amber-500/30 rounded-xl p-6 w-full max-w-md max-h-[70vh] overflow-hidden flex flex-col">

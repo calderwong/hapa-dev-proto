@@ -5,7 +5,7 @@ description: Design and implementation plan for the Astro-themed Chat interface.
 # Chat Interface UI/UX Redesign Plan
 
 ## Objective
-Redesign the `Chat.tsx` interface to fully align with the Astro UXDS design system, creating a "mission-critical" command center aesthetic. The goal is to enhance usability, reduce cognitive load, and provide a sturdy, professional feel.
+Redesign the `Chat.tsx` interface to fully align with the Hapa Neoblade design system, creating a "mission-critical" command center aesthetic. The goal is to enhance usability, reduce cognitive load, and provide a sturdy, professional feel.
 
 ## Design Concept: "Orbital Command"
 The interface mimics a high-fidelity space operations terminal.

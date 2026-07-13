@@ -1,6 +1,36 @@
 // @ts-nocheck
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import PageContainer from '../components/PageContainer';
+import { formatProviderErrorForOperator, normalizeProviderErrorForRenderer } from '../utils/providerErrors';
+import { SendToNodeDialog } from '../components/p2p/SendToNodeDialog';
+import { describeFormationNode } from '../utils/formationNodeCapability';
+
+const parseIds = (value: string): string[] =>
+    value
+        .split(/[\s,]+/g)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+const formatBytes = (value: number | undefined): string => {
+    const bytes = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+};
+
+const summarizeImportResult = (result: any) => {
+    const summary = result?.summary || {};
+    const errors = Array.isArray(result?.errors) ? result.errors : [];
+    const skippedDuplicates = Array.isArray(result?.skippedDuplicates) ? result.skippedDuplicates : [];
+    const cleanup = result?.cleanup || {};
+    return {
+        phase: 'import',
+        status: result?.ok ? 'complete' : result?.cancelled ? 'cancelled' : errors.length > 0 ? 'partial' : 'done',
+        message: `${summary.importedItems ?? 0}/${summary.requestedItems ?? 0} imported · ${summary.errors ?? 0} errors · ${summary.skippedDuplicates ?? skippedDuplicates.length} duplicates`,
+        errors: errors.slice(0, 5),
+        cleanup,
+    };
+};
 
 const P2P: React.FC = () => {
     const [coreName, setCoreName] = useState('');
@@ -17,6 +47,68 @@ const P2P: React.FC = () => {
     const [isConnecting, setIsConnecting] = useState(false);
     const [isSyncing, setIsSyncing] = useState(false);
     const [isSyncingCards, setIsSyncingCards] = useState(false);
+    const [stats, setStats] = useState<any>(null);
+    const [cores, setCores] = useState<any[]>([]);
+    const [selectionIds, setSelectionIds] = useState('');
+    const [setIds, setSetIds] = useState('');
+    const [includeLibrary, setIncludeLibrary] = useState(false);
+    const [transferPayload, setTransferPayload] = useState('');
+    const [importResult, setImportResult] = useState<any>(null);
+    const [discoveryKeyHex, setDiscoveryKeyHex] = useState('');
+    const [transferActivity, setTransferActivity] = useState<any>(null);
+    const [sendToNodeOpen, setSendToNodeOpen] = useState(false);
+    const observabilityCheckpoint = useRef(0);
+
+    const refreshNode = async () => {
+        if (!window.electronAPI) return;
+        try {
+            const [nextStats, nextCores] = await Promise.all([
+                window.electronAPI.p2pGetStats?.(),
+                window.electronAPI.p2pListCores?.(),
+            ]);
+            if (nextStats) setStats(nextStats);
+            if (Array.isArray(nextCores)) setCores(nextCores);
+        } catch (e) {
+            console.error(e);
+            setLastError((e as any)?.message || String(e));
+        }
+    };
+
+    useEffect(() => {
+        let refreshTimer: number | null = null;
+        const scheduleRefresh = () => {
+            if (refreshTimer !== null) return;
+            refreshTimer = window.setTimeout(() => {
+                refreshTimer = null;
+                void refreshNode();
+            }, 150);
+        };
+        void window.electronAPI?.p2pGetObservability?.().then((snapshot) => {
+            observabilityCheckpoint.current = snapshot.checkpoint;
+        });
+        void refreshNode();
+        const unsubscribe = window.electronAPI?.onP2PEvent?.((event) => {
+            const expected = observabilityCheckpoint.current + 1;
+            if (observabilityCheckpoint.current > 0 && event.sequence > expected) {
+                void window.electronAPI?.p2pGetObservability?.({ sinceSequence: observabilityCheckpoint.current })
+                    .then((snapshot) => { observabilityCheckpoint.current = snapshot.checkpoint; });
+            } else {
+                observabilityCheckpoint.current = Math.max(observabilityCheckpoint.current, event.sequence);
+            }
+            scheduleRefresh();
+        });
+        const fallbackTimer = window.setInterval(refreshNode, 30000);
+        return () => {
+            unsubscribe?.();
+            window.clearInterval(fallbackTimer);
+            if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+        };
+    }, []);
+
+    const coreRows = useMemo(() => cores.slice(0, 12), [cores]);
+    const runtimeError = lastError
+        ? formatProviderErrorForOperator(normalizeProviderErrorForRenderer(lastError, { provider: 'unknown', model: 'p2p-runtime' }))
+        : null;
 
     const handleCreate = async () => {
         if (!coreName) return;
@@ -35,6 +127,7 @@ const P2P: React.FC = () => {
                 setCoreInfo(info);
                 loadLogs();
                 refreshStatus();
+                refreshNode();
             } catch (e) {
                 console.error(e);
                 setLastError((e as any)?.message || String(e));
@@ -59,6 +152,7 @@ const P2P: React.FC = () => {
                 setCoreInfo(info);
                 loadLogs();
                 refreshStatus();
+                refreshNode();
             } catch (e) {
                 console.error(e);
                 setLastError((e as any)?.message || String(e));
@@ -77,10 +171,22 @@ const P2P: React.FC = () => {
             try {
                 await window.electronAPI.p2pStopSyncCore({ name: coreName });
                 refreshStatus();
+                refreshNode();
             } catch (e) {
                 console.error(e);
                 setLastError((e as any)?.message || String(e));
             }
+        }
+    };
+
+    const handleNodeTrust = async (nodeId: string, trust: 'trusted' | 'unknown' | 'blocked') => {
+        if (!window.electronAPI?.p2pSetNodeTrust) return;
+        setLastError(null);
+        try {
+            await window.electronAPI.p2pSetNodeTrust({ nodeId, trust });
+            await refreshNode();
+        } catch (e) {
+            setLastError((e as any)?.message || String(e));
         }
     };
 
@@ -91,6 +197,7 @@ const P2P: React.FC = () => {
             try {
                 const status = await window.electronAPI.p2pCoreStatus({ name: coreName });
                 setCoreStatus(status);
+                refreshNode();
             } catch (e) {
                 console.error(e);
                 setLastError((e as any)?.message || String(e));
@@ -109,12 +216,97 @@ const P2P: React.FC = () => {
                     maxCores: Number.isFinite(parsed) && parsed > 0 ? parsed : undefined,
                 });
                 setCardCoresSyncResult(res);
+                refreshNode();
             } catch (e) {
                 console.error(e);
                 setLastError((e as any)?.message || String(e));
             } finally {
                 setIsSyncingCards(false);
             }
+        }
+    };
+
+    const handleJoinDiscovery = async () => {
+        if (!discoveryKeyHex || !window.electronAPI?.p2pOpenCoreByDiscoveryKey) return;
+        setLastError(null);
+        const trimmed = String(discoveryKeyHex || '').trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(trimmed)) {
+            setLastError('Discovery key must be a 64-character hex string.');
+            return;
+        }
+        try {
+            await window.electronAPI.p2pOpenCoreByDiscoveryKey({
+                discoveryKeyHex: trimmed,
+                label: coreName || undefined,
+            });
+            refreshNode();
+        } catch (e) {
+            console.error(e);
+            setLastError((e as any)?.message || String(e));
+        }
+    };
+
+    const handleExportSelection = async () => {
+        if (!window.electronAPI?.p2pExportSelection) return;
+        setLastError(null);
+        setTransferActivity({ phase: 'export', status: 'running', message: 'Building transfer payload...' });
+        try {
+            const payload = await window.electronAPI.p2pExportSelection({
+                cardIds: parseIds(selectionIds),
+                setIds: parseIds(setIds),
+                includeLibrary,
+                includeSetMembers: true,
+            });
+            setTransferPayload(JSON.stringify(payload, null, 2));
+            setImportResult(null);
+            setTransferActivity({
+                phase: 'export',
+                status: payload.summary?.missingKeys?.length ? 'partial' : 'ready',
+                message: `${payload.items?.length || 0} transfer items · ${payload.summary?.missingKeys?.length || 0} missing keys`,
+                errors: (payload.summary?.missingKeys || []).slice(0, 5).map((item: any) => ({
+                    id: item.id,
+                    coreName: item.coreName,
+                    error: item.reason,
+                })),
+            });
+            refreshNode();
+        } catch (e) {
+            console.error(e);
+            const message = (e as any)?.message || String(e);
+            setLastError(message);
+            setTransferActivity({
+                phase: 'export',
+                status: 'error',
+                message,
+                runtimeError: formatProviderErrorForOperator(normalizeProviderErrorForRenderer(message, { provider: 'unknown', model: 'p2p-transfer' })),
+            });
+        }
+    };
+
+    const handleImportSelection = async () => {
+        if (!transferPayload || !window.electronAPI?.p2pImportSelection) return;
+        setLastError(null);
+        setTransferActivity({ phase: 'import', status: 'running', message: 'Opening remote cores and applying index records...' });
+        try {
+            const parsed = JSON.parse(transferPayload);
+            const result = await window.electronAPI.p2pImportSelection(parsed, {
+                appendIndexEntries: true,
+                startSync: true,
+                renameConflicts: true,
+            });
+            setImportResult(result);
+            setTransferActivity(summarizeImportResult(result));
+            refreshNode();
+        } catch (e) {
+            console.error(e);
+            const message = (e as any)?.message || String(e);
+            setLastError(message);
+            setTransferActivity({
+                phase: 'import',
+                status: 'error',
+                message,
+                runtimeError: formatProviderErrorForOperator(normalizeProviderErrorForRenderer(message, { provider: 'unknown', model: 'p2p-transfer' })),
+            });
         }
     };
 
@@ -129,6 +321,7 @@ const P2P: React.FC = () => {
         try {
             const res = await window.electronAPI.persistenceRebuildCardLibraryIndex();
             setRebuildResult(res);
+            refreshNode();
         } catch (e) {
             console.error(e);
             setLastError((e as any)?.message || String(e));
@@ -145,6 +338,7 @@ const P2P: React.FC = () => {
                 await window.electronAPI.p2pAppend({ name: coreName, data });
                 setData('');
                 loadLogs();
+                refreshNode();
             } catch (e) {
                 console.error(e);
                 setLastError((e as any)?.message || String(e));
@@ -248,6 +442,71 @@ const P2P: React.FC = () => {
                     </div>
                 </div>
 
+                <div className="glass-panel p-5 rounded-xl mb-8">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                        <div>
+                            <div className="section-label">Local node identity</div>
+                            <div className="text-white font-semibold">{stats?.nodeDirectory?.localNode?.displayName || 'Initializing identity…'}</div>
+                            <div className="text-[11px] font-mono text-gray-400 break-all">{stats?.nodeDirectory?.localNode?.nodeId || '—'}</div>
+                        </div>
+                        <div className="text-right">
+                            <div className={`text-xs uppercase font-mono ${stats?.connectivity?.state === 'online' ? 'text-green-400' : stats?.connectivity?.state === 'misconfigured' || stats?.connectivity?.state === 'offline' ? 'text-red-400' : 'text-amber-300'}`}>
+                                {stats?.connectivity?.profile || 'dht'} · {stats?.connectivity?.state || 'idle'}
+                            </div>
+                            <div className="text-[10px] text-gray-500">{stats?.connectivity?.reason || 'Waiting for runtime'}</div>
+                            <div className="text-xs text-gray-400 mt-1">
+                                {stats?.nodeDirectory?.directoryRecordCount || 0} known node{stats?.nodeDirectory?.directoryRecordCount === 1 ? '' : 's'}
+                            </div>
+                        </div>
+                    </div>
+                    {stats?.connectivity && (
+                        <div className="grid grid-cols-3 md:grid-cols-6 gap-2 mb-4 text-center">
+                            {[
+                                ['Peers', stats.connectivity.activeConnections],
+                                ['Connecting', stats.connectivity.connecting],
+                                ['Topics', stats.connectivity.joinedTopics],
+                                ['Cores', stats.connectivity.openCores],
+                                ['Downloads', stats.connectivity.activeDownloads],
+                                ['Retry', stats.connectivity.reconnectAttempt],
+                            ].map(([label, value]) => (
+                                <div key={label as string} className="rounded border border-gray-800 bg-black/20 p-2">
+                                    <div className="text-sm text-white font-mono">{value}</div>
+                                    <div className="text-[9px] uppercase text-gray-500">{label}</div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                        {(stats?.nodeDirectory?.nodes || []).slice(0, 8).map((node: any) => (
+                            <div key={node.nodeId} className="border border-gray-800 rounded-lg p-3 bg-black/20">
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <div className="text-sm font-semibold text-white truncate">{node.displayName}</div>
+                                        <div className="text-[10px] font-mono text-gray-500 truncate">{node.nodeId}</div>
+                                    </div>
+                                    <span className={`text-[10px] uppercase font-mono ${node.availability === 'online' ? 'text-green-400' : node.availability === 'blocked' ? 'text-red-400' : 'text-amber-300'}`}>
+                                        {node.availability}
+                                    </span>
+                                </div>
+                                <div className="mt-2 text-[11px] text-gray-400">
+                                    {node.trust} · {node.compatible ? 'v2 compatible' : `missing ${node.missingRequiredCapabilities?.join(', ') || 'protocol'}`} · {node.advertisedLibraries?.length || 0} libraries
+                                </div>
+                                <div className={`mt-1 text-[10px] font-mono ${describeFormationNode(node).canActivate ? 'text-emerald-300' : describeFormationNode(node).canHost ? 'text-amber-300' : 'text-gray-500'}`} title={describeFormationNode(node).explanation} data-formation-node-capability={describeFormationNode(node).state}>
+                                    FORMATION · {describeFormationNode(node).state} · authorization {describeFormationNode(node).authorized ? 'granted' : 'not granted'}
+                                </div>
+                                <div className="mt-3 flex gap-2">
+                                    <button className="px-2 py-1 rounded text-[10px] btn-success" onClick={() => handleNodeTrust(node.nodeId, 'trusted')}>Trust</button>
+                                    <button className="px-2 py-1 rounded text-[10px] input-base" onClick={() => handleNodeTrust(node.nodeId, 'unknown')}>Reset</button>
+                                    <button className="px-2 py-1 rounded text-[10px] border border-red-500/40 text-red-300" onClick={() => handleNodeTrust(node.nodeId, 'blocked')}>Block</button>
+                                </div>
+                            </div>
+                        ))}
+                        {(!stats?.nodeDirectory?.nodes || stats.nodeDirectory.nodes.length === 0) && (
+                            <div className="text-xs text-gray-500">No signed remote presence received yet. Connect another P2P v2 node to populate this directory.</div>
+                        )}
+                    </div>
+                </div>
+
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
                     {/* Left Column: Controls */}
                     <div className="space-y-8">
@@ -307,6 +566,25 @@ const P2P: React.FC = () => {
                                         </div>
                                     </div>
 
+                                    <div>
+                                        <label className="section-label">Discovery Topic (hex)</label>
+                                        <div className="flex gap-2">
+                                            <input
+                                                type="text"
+                                                value={discoveryKeyHex}
+                                                onChange={(e) => setDiscoveryKeyHex(e.target.value)}
+                                                className="flex-1 rounded-lg px-4 py-2.5 input-base font-mono text-sm"
+                                                placeholder="64-char discovery key"
+                                            />
+                                            <button
+                                                onClick={handleJoinDiscovery}
+                                                className="btn-primary px-6 py-2 rounded-lg font-mono text-xs font-bold uppercase tracking-wider flex items-center gap-2"
+                                            >
+                                                Join
+                                            </button>
+                                        </div>
+                                    </div>
+
                                     <div className="flex gap-2">
                                         <button
                                             onClick={refreshStatus}
@@ -322,9 +600,12 @@ const P2P: React.FC = () => {
                                         </button>
                                     </div>
 
-                                    {lastError && (
-                                        <div className="bg-red-900/20 border border-red-800 text-red-200 rounded-lg p-3 font-mono text-xs break-words">
-                                            {lastError}
+                                    {runtimeError && (
+                                        <div className="bg-red-900/20 border border-red-800 text-red-200 rounded-lg p-3 font-mono text-xs break-words space-y-1">
+                                            <div className="font-bold text-red-100">{runtimeError.title}</div>
+                                            <div>{runtimeError.message}</div>
+                                            <div className="text-red-100">Next: {runtimeError.action}</div>
+                                            <div className="text-red-300/70">{runtimeError.meta}</div>
                                         </div>
                                     )}
 
@@ -512,10 +793,184 @@ const P2P: React.FC = () => {
                                 </div>
                             </div>
                         </div>
+
+                        <div className="space-y-6">
+                            <div className="flex items-center gap-2 text-cyan-400 font-bold tracking-widest text-xs uppercase mb-2">
+                                <rux-icon icon="move-to-folder" size="extra-small"></rux-icon>
+                                Card Transfer
+                            </div>
+
+                            <div className="glass-panel p-6 rounded-xl relative overflow-hidden group">
+                                <div className="absolute top-0 left-0 w-1 h-full bg-cyan-500 opacity-60 group-hover:opacity-100 transition-opacity"></div>
+                                <div className="flex items-center justify-between mb-4">
+                                    <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                                        Export / Import
+                                    </h4>
+                                    <rux-icon icon="hub" size="small" className="text-cyan-400 opacity-50"></rux-icon>
+                                </div>
+                                <div className="space-y-4">
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="section-label">Card IDs</label>
+                                            <textarea
+                                                value={selectionIds}
+                                                onChange={(e) => setSelectionIds(e.target.value)}
+                                                className="w-full rounded-lg px-4 py-3 input-base font-mono text-xs min-h-[84px]"
+                                                placeholder="card id, card id..."
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="section-label">Set IDs</label>
+                                            <textarea
+                                                value={setIds}
+                                                onChange={(e) => setSetIds(e.target.value)}
+                                                className="w-full rounded-lg px-4 py-3 input-base font-mono text-xs min-h-[84px]"
+                                                placeholder="set id, merged set id..."
+                                            />
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <label className="flex items-center gap-2 text-xs font-mono text-gray-300">
+                                            <input
+                                                type="checkbox"
+                                                checked={includeLibrary}
+                                                onChange={(e) => setIncludeLibrary(e.target.checked)}
+                                            />
+                                            include library core
+                                        </label>
+                                        <button
+                                            onClick={handleExportSelection}
+                                            className="btn-primary px-6 py-2 rounded-lg font-mono text-xs font-bold uppercase tracking-wider"
+                                        >
+                                            Export
+                                        </button>
+                                        <button
+                                            onClick={() => setSendToNodeOpen(true)}
+                                            disabled={parseIds(selectionIds).length === 0 && parseIds(setIds).length === 0 && !includeLibrary}
+                                            className="btn-success px-6 py-2 rounded-lg font-mono text-xs font-bold uppercase tracking-wider disabled:cursor-not-allowed disabled:opacity-40"
+                                            data-p2p-send-selection
+                                        >
+                                            Send to node
+                                        </button>
+                                        <button
+                                            onClick={handleImportSelection}
+                                            className="btn-success px-6 py-2 rounded-lg font-mono text-xs font-bold uppercase tracking-wider"
+                                        >
+                                            Import
+                                        </button>
+                                        {importResult && (
+                                            <span className="text-xs font-mono text-cyan-200">
+                                                {importResult.summary?.importedItems || 0} imported, {importResult.summary?.errors || 0} errors
+                                            </span>
+                                        )}
+                                    </div>
+                                    {transferActivity && (
+                                        <div
+                                            className={`rounded-lg border p-3 font-mono text-xs space-y-2 ${
+                                                transferActivity.status === 'error' || transferActivity.status === 'cancelled'
+                                                    ? 'border-red-800 bg-red-950/25 text-red-100'
+                                                    : transferActivity.status === 'partial'
+                                                        ? 'border-amber-800 bg-amber-950/20 text-amber-100'
+                                                        : 'border-cyan-800 bg-cyan-950/20 text-cyan-100'
+                                            }`}
+                                            data-p2p-transfer-status={transferActivity.status}
+                                        >
+                                            <div className="flex items-center justify-between gap-3">
+                                                <span className="uppercase tracking-widest text-[10px] text-gray-400">{transferActivity.phase}</span>
+                                                <span className="uppercase tracking-widest text-[10px]">{transferActivity.status}</span>
+                                            </div>
+                                            <div>{transferActivity.message}</div>
+                                            {transferActivity.runtimeError && (
+                                                <div className="space-y-1 text-red-100">
+                                                    <div className="font-bold">{transferActivity.runtimeError.title}</div>
+                                                    <div>{transferActivity.runtimeError.message}</div>
+                                                    <div>Next: {transferActivity.runtimeError.action}</div>
+                                                </div>
+                                            )}
+                                            {Array.isArray(transferActivity.errors) && transferActivity.errors.length > 0 && (
+                                                <div className="space-y-1">
+                                                    {transferActivity.errors.map((error: any, index: number) => (
+                                                        <div key={`${error.id || 'error'}-${index}`} className="text-[10px] text-gray-300">
+                                                            <span className="text-gray-500">{error.id || error.coreName || 'item'}:</span> {error.error}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            {transferActivity.cleanup?.stoppedSyncCores?.length > 0 && (
+                                                <div className="text-[10px] text-gray-300">
+                                                    Cleanup stopped syncs: {transferActivity.cleanup.stoppedSyncCores.join(', ')}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                    <textarea
+                                        value={transferPayload}
+                                        onChange={(e) => setTransferPayload(e.target.value)}
+                                        className="w-full rounded-lg px-4 py-3 input-base font-mono text-[11px] min-h-[180px]"
+                                        placeholder="transfer payload"
+                                    />
+                                </div>
+                            </div>
+                        </div>
                     </div>
 
                     {/* Right Column: Data Stream */}
                     <div className="space-y-6 h-full flex flex-col">
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                            <div className="glass-panel rounded-lg p-4">
+                                <div className="section-label">Peers</div>
+                                <div className="text-2xl font-bold text-white">{stats?.peers || 0}</div>
+                            </div>
+                            <div className="glass-panel rounded-lg p-4">
+                                <div className="section-label">Topics</div>
+                                <div className="text-2xl font-bold text-white">{stats?.topics?.length || 0}</div>
+                            </div>
+                            <div className="glass-panel rounded-lg p-4">
+                                <div className="section-label">Cores</div>
+                                <div className="text-2xl font-bold text-white">{cores.length}</div>
+                            </div>
+                            <div className="glass-panel rounded-lg p-4">
+                                <div className="section-label">I/O</div>
+                                <div className="text-sm font-mono text-cyan-200">{formatBytes(stats?.io?.bytesRead)} / {formatBytes(stats?.io?.bytesWritten)}</div>
+                            </div>
+                        </div>
+
+                        <div className="glass-panel p-0 rounded-xl relative overflow-hidden">
+                            <div className="absolute top-0 left-0 w-1 h-full bg-cyan-500 opacity-60"></div>
+                            <div className="p-4 border-b border-gray-800 bg-black/20 flex justify-between items-center">
+                                <span className="text-xs font-mono text-gray-400">OPEN CORES</span>
+                                <span className="text-[10px] font-mono text-gray-600">{cores.length} CORES</span>
+                            </div>
+                            <div className="max-h-[280px] overflow-y-auto custom-scrollbar">
+                                {coreRows.length === 0 ? (
+                                    <div className="p-8 text-center text-gray-600 font-mono text-xs">NO CORES OPEN</div>
+                                ) : (
+                                    coreRows.map((core) => (
+                                        <button
+                                            key={`${core.name}-${core.key || core.discoveryKey || ''}`}
+                                            onClick={() => {
+                                                setCoreName(core.name);
+                                                setCoreInfo(core);
+                                                setCoreStatus(core);
+                                            }}
+                                            className="w-full text-left px-4 py-3 border-b border-gray-800/70 hover:bg-white/5 transition-colors"
+                                        >
+                                            <div className="flex items-center justify-between gap-3">
+                                                <span className="text-sm font-mono text-white truncate">{core.name}</span>
+                                                <span className="text-[10px] font-mono text-gray-500">{core.length ?? 0} BLOCKS</span>
+                                            </div>
+                                            <div className="mt-1 flex items-center gap-3 text-[10px] font-mono text-gray-500">
+                                                <span>{core.origin}</span>
+                                                <span>{core.peerCount || 0} PEERS</span>
+                                                {core.syncing ? <span className="text-cyan-300">SYNCING</span> : null}
+                                                {core.errors?.length ? <span className="text-amber-300">{core.errors.length} ERRORS</span> : null}
+                                            </div>
+                                        </button>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+
                         <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2 text-purple-400 font-bold tracking-widest text-xs uppercase">
                                 <rux-icon icon="stream" size="extra-small"></rux-icon>
@@ -556,6 +1011,17 @@ const P2P: React.FC = () => {
                     </div>
                 </div>
             </div>
+            <SendToNodeDialog
+                open={sendToNodeOpen}
+                onClose={() => setSendToNodeOpen(false)}
+                selection={{
+                    cardIds: parseIds(selectionIds),
+                    setIds: parseIds(setIds),
+                    includeLibrary,
+                    includeSetMembers: true,
+                }}
+                title="Send cards, sets, or library to node"
+            />
         </PageContainer>
     );
 };

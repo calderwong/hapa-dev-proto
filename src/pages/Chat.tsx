@@ -9,6 +9,11 @@ import { ChatInput, type Attachment, type AttachedMessageCard } from '../compone
 import VeoOptionsPanel, { type VeoOptions } from '../components/VeoOptionsPanel';
 import ImagenOptionsPanel, { type ImagenOptions } from '../components/ImagenOptionsPanel';
 import { mapCapabilityToChatSelection } from '../utils/phamiliarChat.mjs';
+import { applyPhamiliarChatContext, createPhamiliarChatBinding, type PhamiliarChatBindingSnapshot } from '../utils/phamiliarRuntime.ts';
+import {
+  formatProviderErrorForChat,
+  normalizeProviderErrorForRenderer,
+} from '../utils/providerErrors.ts';
 
 // Memoized component for Veo options bar to prevent expensive base64 re-processing
 const VeoOptionsBar = memo(({
@@ -119,6 +124,7 @@ interface Message {
   };
   isVideoGenerating?: boolean;
   videoProgress?: number;
+  providerError?: ReturnType<typeof normalizeProviderErrorForRenderer>;
   // Attached message cards (context references)
   attachedMessageCards?: AttachedMessageCard[];
   // Parent card references (cards whose media was attached)
@@ -209,7 +215,9 @@ const Chat: React.FC = () => {
     name: string;
     capability?: any;
     capabilities?: any[];
+    version?: string | number;
   } | null>(null);
+  const [phamiliarBinding, setPhamiliarBinding] = useState<PhamiliarChatBindingSnapshot | undefined>();
 
   const [isLoading, setIsLoading] = useState(false);
   const [provider, setProvider] = useState<'gemini' | 'openai' | 'llama' | 'aimlapi'>('gemini');
@@ -576,15 +584,22 @@ const Chat: React.FC = () => {
       dataUrl = card.cardRecord.image.remoteUrl;
     } else if (card.mediaLocalPath && window.electronAPI?.readFileAsBase64) {
       try {
-        const base64 = await window.electronAPI.readFileAsBase64(card.mediaLocalPath);
-        const ext = card.mediaLocalPath.split('.').pop()?.toLowerCase();
-        if (ext === 'png') mimeType = 'image/png';
-        else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
-        else if (ext === 'gif') mimeType = 'image/gif';
-        else if (ext === 'webp') mimeType = 'image/webp';
-        else if (ext === 'mp4') mimeType = 'video/mp4';
-        else if (ext === 'webm') mimeType = 'video/webm';
-        dataUrl = `data:${mimeType};base64,${base64}`;
+        const result = await window.electronAPI.readFileAsBase64(card.mediaLocalPath);
+        const base64 = typeof result === 'string' ? result : result?.base64;
+        if (base64) {
+          if (typeof result !== 'string' && result.mimeType) {
+            mimeType = result.mimeType;
+          } else {
+            const ext = card.mediaLocalPath.split('.').pop()?.toLowerCase();
+            if (ext === 'png') mimeType = 'image/png';
+            else if (ext === 'jpg' || ext === 'jpeg') mimeType = 'image/jpeg';
+            else if (ext === 'gif') mimeType = 'image/gif';
+            else if (ext === 'webp') mimeType = 'image/webp';
+            else if (ext === 'mp4') mimeType = 'video/mp4';
+            else if (ext === 'webm') mimeType = 'video/webm';
+          }
+          dataUrl = `data:${mimeType};base64,${base64}`;
+        }
       } catch (e) {
         console.error('Failed to read card media from local path:', e);
       }
@@ -1195,7 +1210,12 @@ const Chat: React.FC = () => {
           name: pet.name || pet.id,
           capability: cap,
           capabilities: caps,
+          version: pet.version ?? pet.updatedAt,
         });
+        if (cap) {
+          try { setPhamiliarBinding(createPhamiliarChatBinding({ id: petIdHint || pet.id, name: pet.name || pet.id, coreName, version: pet.version ?? pet.updatedAt }, cap, new Date().toISOString())); }
+          catch { setPhamiliarBinding(undefined); }
+        } else setPhamiliarBinding(undefined);
       } catch {
       }
     };
@@ -1212,6 +1232,7 @@ const Chat: React.FC = () => {
       const petId = (detail.petId || '').toString();
       if (!coreName) {
         setActivePhamiliar(null);
+        setPhamiliarBinding(undefined);
         return;
       }
       loadFromCore(coreName, petId || undefined);
@@ -1231,7 +1252,10 @@ const Chat: React.FC = () => {
     let effectiveProvider = provider;
     let modelName: string | undefined;
     const capSelection = mapCapabilityToChatSelection(cap);
-    if (capSelection) {
+    if (phamiliarBinding?.binding.status === 'active') {
+      effectiveProvider = phamiliarBinding.context.provider as any || effectiveProvider;
+      modelName = phamiliarBinding.context.model;
+    } else if (capSelection) {
       effectiveProvider = capSelection.provider;
       modelName = capSelection.modelId;
     }
@@ -1247,13 +1271,7 @@ const Chat: React.FC = () => {
       }
     }
 
-    let requestText = text;
-    if (cap && typeof cap.systemPrompt === 'string' && cap.systemPrompt.trim().length > 0) {
-      requestText = `${cap.systemPrompt}\n\n${requestText}`;
-    }
-    if (cap && typeof cap.appendPrompt === 'string' && cap.appendPrompt.trim().length > 0) {
-      requestText = `${requestText}\n\n${cap.appendPrompt}`;
-    }
+    const requestText = applyPhamiliarChatContext(phamiliarBinding, text);
 
     // Extract parent card refs from attachments that came from card library
     const parentCardRefs = currentAttachments
@@ -1407,14 +1425,19 @@ const Chat: React.FC = () => {
             videoResult = null as any;
           } catch (videoError: any) {
             if (activeRequestIdRef.current !== requestId) return;
+            const providerError = normalizeProviderErrorForRenderer(videoError, {
+              provider: 'gemini',
+              model: modelName,
+            });
 
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? {
                     ...m,
-                    content: `❌ Video generation failed: ${videoError.message}`,
+                    content: formatProviderErrorForChat(providerError),
                     isVideoGenerating: false,
+                    providerError,
                   }
                   : m,
               ),
@@ -1504,14 +1527,18 @@ const Chat: React.FC = () => {
         }, 1000);
       }
     } catch (error: any) {
-      console.error(error);
       if (activeRequestIdRef.current !== requestId) {
         return;
       }
-      const errorText = `Error: ${error.message || 'Failed to get response'}`;
+      const providerError = normalizeProviderErrorForRenderer(error, {
+        provider: effectiveProvider,
+        model: modelName,
+      });
+      console.error('Provider request failed:', providerError);
+      const errorText = formatProviderErrorForChat(providerError);
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId ? { ...m, content: errorText } : m,
+          m.id === assistantId ? { ...m, content: errorText, providerError } : m,
         ),
       );
     } finally {
@@ -1695,6 +1722,13 @@ const Chat: React.FC = () => {
 
       return { ...prev, capability: nextCap };
     });
+    if (activePhamiliar) {
+      const nextCap = activePhamiliar.capabilities?.find((capability: any) => String(capability?.id) === String(value));
+      if (nextCap) {
+        try { setPhamiliarBinding(createPhamiliarChatBinding({ id: activePhamiliar.petId, name: activePhamiliar.name, coreName: activePhamiliar.coreName, version: activePhamiliar.version }, nextCap, new Date().toISOString())); }
+        catch { setPhamiliarBinding(undefined); }
+      }
+    }
   };
 
   const activeModels =
@@ -1907,6 +1941,7 @@ const Chat: React.FC = () => {
             <div className="flex items-center gap-2 bg-gray-800/50 rounded p-1 border border-purple-500/20">
               <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-widest text-purple-200 truncate max-w-[160px]" title={activePhamiliar.name}>
                 {activePhamiliar.name}
+                {phamiliarBinding ? <span className="ml-1 text-emerald-300" title={`${phamiliarBinding.binding.id} · ${phamiliarBinding.binding.provenance.source}@${phamiliarBinding.binding.provenance.revision}`}>● r{phamiliarBinding.binding.provenance.revision}</span> : <span className="ml-1 text-amber-300" title="Runtime binding unavailable">△</span>}
               </div>
               <div className="w-px h-4 bg-gray-700"></div>
               <select

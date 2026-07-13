@@ -1627,7 +1627,7 @@
 **Est. Avg. Human Dev Time:** 20 minutes
 
 ## Entry 117 – Formation HUD: compressed/compact icon mode + astro tooltips
-**Prompt:** "Can you make a \"Compressed\" form of the hud that collapses it into a way smaller form with the buttons in only icon form (not written out) then add Astros/on-theme tool tips to explain the function. Let the user toggle between small and big."
+**Prompt:** "Can you make a \"Compressed\" form of the hud that collapses it into a way smaller form with the buttons in only icon form (not written out) then add Hapa Neoblade/on-theme tool tips to explain the function. Let the user toggle between small and big."
 
 **Summary of actions:**
 - Added a toggleable compact HUD mode for Formation HUD.

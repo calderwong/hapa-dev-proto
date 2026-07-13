@@ -392,6 +392,22 @@ export class AtlasStore {
     return this.dbPath;
   }
 
+  getMetaValue(key: string): string | null {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    const row = this.db.prepare(`SELECT value FROM atlas_meta WHERE key = ?`).get(key) as any;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  setMetaValue(key: string, value: string): void {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    this.db.prepare(`INSERT OR REPLACE INTO atlas_meta (key, value) VALUES (?, ?)`).run(key, value);
+  }
+
+  runInTransaction<T>(fn: () => T): T {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    return this.db.transaction(fn)();
+  }
+
   upsertEntity(input: AtlasEntityInput): any {
     if (!this.db) throw new Error('Atlas store is not initialized');
     const pathValue = normalizePath(input.path);
@@ -636,6 +652,104 @@ export class AtlasStore {
     this.db.prepare(`UPDATE atlas_entities SET status = 'deleted', updated_at = ?, last_seen_at = ? WHERE id = ?`)
       .run(deletedAt, deletedAt, id);
     this.recordEvent('ENTITY_DELETED', id, { deletedAt });
+  }
+
+  replaceOverwindCardProjection(records: any[], watermark: number): { indexed: number; watermark: number } {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    return this.runInTransaction(() => {
+      const stale = this.db!.prepare(`SELECT id FROM atlas_entities WHERE source = 'overwind-card-plane' AND status != 'deleted'`).all() as any[];
+      for (const row of stale) this.markEntityDeleted(String(row.id));
+      let indexed = 0;
+      for (const record of records) {
+        if (this.upsertOverwindCard(record)) indexed += 1;
+      }
+      this.setMetaValue('overwind_card_cursor', String(watermark));
+      this.setMetaValue('overwind_card_truth_state', 'overwind-acknowledged');
+      this.setMetaValue('overwind_card_synced_at', nowIso());
+      return { indexed, watermark };
+    });
+  }
+
+  beginOverwindCardProjectionRebuild(): void {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    this.db.prepare(`UPDATE atlas_entities SET status='deleted', updated_at=?, last_seen_at=? WHERE source='overwind-card-plane' AND status!='deleted'`).run(nowIso(), nowIso());
+    this.setMetaValue('overwind_card_truth_state', 'rebuilding');
+  }
+
+  appendOverwindCardProjectionBatch(records: any[]): number {
+    return this.runInTransaction(() => {
+      let indexed = 0;
+      for (const record of records) if (this.upsertOverwindCard(record)) indexed += 1;
+      return indexed;
+    });
+  }
+
+  finishOverwindCardProjectionRebuild(watermark: number): void {
+    this.setMetaValue('overwind_card_cursor', String(watermark));
+    this.setMetaValue('overwind_card_truth_state', 'overwind-acknowledged');
+    this.setMetaValue('overwind_card_synced_at', nowIso());
+  }
+
+  recoverInterruptedOverwindCardProjectionRebuild(): { recovered: boolean; discarded: number } {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    if (this.getMetaValue('overwind_card_truth_state') !== 'rebuilding') {
+      return { recovered: false, discarded: 0 };
+    }
+    return this.runInTransaction(() => {
+      const result = this.db!.prepare(`UPDATE atlas_entities SET status='deleted', updated_at=?, last_seen_at=? WHERE source='overwind-card-plane' AND status!='deleted'`).run(nowIso(), nowIso());
+      this.setMetaValue('overwind_card_cursor', '0');
+      this.setMetaValue('overwind_card_truth_state', 'local-stale');
+      this.setMetaValue('overwind_card_synced_at', '');
+      return { recovered: true, discarded: Number(result.changes || 0) };
+    });
+  }
+
+  upsertOverwindCard(record: any): any | null {
+    const cardId = String(record?.card_id || record?.cardId || record?.card?.card_id || '').trim();
+    if (!cardId) return null;
+    const card = record?.card && typeof record.card === 'object' ? record.card : record;
+    const revision = Number(record?.revision || card?.revision?.number || 0);
+    const state = String(record?.state || record?.status || 'active');
+    if (state === 'tombstoned') {
+      this.markEntityDeleted(makeAtlasEntityId('card', cardId), String(record?.updated_at || nowIso()));
+      return null;
+    }
+    const compactDocument = {
+      schema: card?.schema, card_id: cardId, identity: card?.identity, card_type: card?.card_type,
+      title: card?.title, summary: card?.summary, owner: card?.owner, actor: card?.actor,
+      truth: card?.truth, visibility: card?.visibility, revision: card?.revision,
+      provenance: card?.provenance, timestamps: card?.timestamps,
+      tags: card?.tags || card?.content?.authoritative?.tags || [],
+      hydration: { source: 'overwind', requiredForAuthoritativeContent: true },
+    };
+    return this.upsertEntity({
+      id: makeAtlasEntityId('card', cardId), kind: 'card', subtype: String(card?.card_type || record?.card_type || 'unknown'),
+      name: String(card?.title || record?.title || cardId), uri: `hapa://card/${cardId}`, source: 'overwind-card-plane', status: 'active',
+      contentText: [card?.title, card?.summary, compactDocument.tags].flat().filter(Boolean).map((value) => typeof value === 'string' ? value : safeJson(value, '')).join('\n'),
+      metadata: { cardId, originNode: record?.origin_node || card?.identity?.origin_node, revision, eventId: record?.event_id, eventDigest: record?.event_digest, watermark: record?.watermark, truthState: 'overwind-acknowledged' },
+      document: compactDocument, createdAt: String(card?.timestamps?.origin_created_at || record?.updated_at || nowIso()), updatedAt: String(card?.timestamps?.origin_updated_at || record?.updated_at || nowIso()), lastSeenAt: nowIso(),
+    });
+  }
+
+  applyOverwindCardDelta(item: any): void {
+    const event = item?.event || {};
+    const cardId = String(item?.card_id || event?.card_id || '');
+    const eventType = String(item?.event_type || event?.event_type || '');
+    if (eventType === 'card.tombstoned') this.markEntityDeleted(makeAtlasEntityId('card', cardId), event?.occurred_at || nowIso());
+    else if (eventType === 'card.created' || eventType === 'card.revised') this.upsertOverwindCard({ ...event?.payload?.card, card_id: cardId, card: event?.payload?.card, revision: event?.revision?.resulting, event_id: event?.event_id, event_digest: event?.digests?.event, watermark: item?.cursor, origin_node: event?.origin?.node });
+    else if (eventType === 'card.restored') {
+      const current = this.getEntity(makeAtlasEntityId('card', cardId));
+      if (current) this.upsertEntity({ ...current, id: current.id, kind: 'card', source: 'overwind-card-plane', status: 'active', metadata: { ...(current.metadata || {}), revision: event?.revision?.resulting, eventId: event?.event_id, watermark: item?.cursor, truthState: 'overwind-acknowledged' }, document: current.document || {} });
+    }
+    this.setMetaValue('overwind_card_cursor', String(Number(item?.cursor) || 0));
+    this.setMetaValue('overwind_card_truth_state', 'overwind-acknowledged');
+    this.setMetaValue('overwind_card_synced_at', nowIso());
+  }
+
+  getOverwindCardProjectionStatus(): any {
+    if (!this.db) throw new Error('Atlas store is not initialized');
+    const count = Number((this.db.prepare(`SELECT count(*) count FROM atlas_entities WHERE source='overwind-card-plane' AND status!='deleted'`).get() as any)?.count || 0);
+    return { count, cursor: Number(this.getMetaValue('overwind_card_cursor') || 0), truthState: this.getMetaValue('overwind_card_truth_state') || 'local-stale', syncedAt: this.getMetaValue('overwind_card_synced_at'), source: 'overwind-card-plane' };
   }
 
   appendContextAttribute(input: AtlasContextAttributeInput): any {

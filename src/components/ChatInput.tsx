@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 
 export interface Attachment {
     file: File;
@@ -128,7 +128,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         window.electronAPI.onAudioTranscriptStream(handler);
     }, []);
 
-    const addAttachmentFromBlob = async (blob: Blob, mimeType: string, fileName: string) => {
+    const addAttachmentFromBlob = useCallback(async (blob: Blob, mimeType: string, fileName: string) => {
         const base64 = await new Promise<string>((resolve) => {
             const reader = new FileReader();
             reader.onloadend = () => {
@@ -151,8 +151,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 mimeType,
             },
         ]);
-    };
-    const processFiles = async (fileList: FileList | File[]) => {
+    }, [setAttachments]);
+
+    const processFiles = useCallback(async (fileList: FileList | File[]) => {
         if (!fileList || (fileList as any).length === 0) return;
 
         const newAttachments: Attachment[] = [];
@@ -189,7 +190,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         if (newAttachments.length > 0) {
             setAttachments((prev) => [...prev, ...newAttachments]);
         }
-    };
+    }, [setAttachments]);
 
     const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files.length > 0) {
@@ -538,7 +539,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             window.removeEventListener('drop', handleWindowDrop, true);
             window.removeEventListener('paste', handleWindowPaste, true);
         };
-    }, [isDragOver, processFiles, addAttachmentFromBlob]);
+    }, [processFiles, addAttachmentFromBlob, setAttachedMessageCards, setAttachments]);
 
     return (
         <div className="flex-none p-4 bg-gray-900/95 backdrop-blur border-t border-astro-border relative z-10">

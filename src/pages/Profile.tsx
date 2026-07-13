@@ -2,6 +2,12 @@
 import React, { useEffect, useState } from 'react';
 import PageContainer from '../components/PageContainer';
 import type { UserProfile, SystemStats } from '../types';
+import {
+    DATA_MANAGEMENT_CONFIRM_PHRASE,
+    buildDataManagementExportPayload,
+    clearDataManagementBrowserStorage,
+    createDataManagementExportFilename,
+} from '../utils/dataManagement';
 
 const Profile: React.FC = () => {
     const [profile, setProfile] = useState<UserProfile>({ displayName: '', bio: '' });
@@ -11,6 +17,9 @@ const Profile: React.FC = () => {
     const [isDragging, setIsDragging] = useState(false);
     const [imageLoading, setImageLoading] = useState(false);
     const [hasChanges, setHasChanges] = useState(false);
+    const [dataManagementStatus, setDataManagementStatus] = useState('');
+    const [clearConfirmation, setClearConfirmation] = useState('');
+    const [clearIncludeSecrets, setClearIncludeSecrets] = useState(false);
 
     useEffect(() => {
         loadData();
@@ -74,6 +83,57 @@ const Profile: React.FC = () => {
         const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
         const i = Math.floor(Math.log(bytes) / Math.log(k));
         return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    };
+
+    const handleExportBrowserStorage = () => {
+        try {
+            const now = new Date();
+            const payload = buildDataManagementExportPayload(
+                {
+                    localStorage: window.localStorage,
+                    sessionStorage: window.sessionStorage,
+                },
+                { now },
+            );
+            const filename = createDataManagementExportFilename(now);
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            setDataManagementStatus(
+                `Exported ${payload.totals.records} browser storage records (${formatBytes(payload.totals.bytes)}) to your Downloads folder as ${filename}.`,
+            );
+        } catch (err) {
+            setDataManagementStatus(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    };
+
+    const handleClearBrowserStorage = () => {
+        if (clearConfirmation.trim() !== DATA_MANAGEMENT_CONFIRM_PHRASE) {
+            setDataManagementStatus(`Type "${DATA_MANAGEMENT_CONFIRM_PHRASE}" before clearing browser storage.`);
+            return;
+        }
+
+        try {
+            const result = clearDataManagementBrowserStorage(
+                {
+                    localStorage: window.localStorage,
+                    sessionStorage: window.sessionStorage,
+                },
+                { includeSecretLikeKeys: clearIncludeSecrets },
+            );
+            setClearConfirmation('');
+            setDataManagementStatus(
+                `Removed ${result.removedCount} browser storage keys. Preserved ${result.preservedCount} secret-like keys. Errors: ${result.errorCount}. Runtime DBs, Hypercore storage, and media files were not touched.`,
+            );
+        } catch (err) {
+            setDataManagementStatus(`Clear failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
     };
 
     return (
@@ -278,16 +338,80 @@ const Profile: React.FC = () => {
 
                 {/* Data Management */}
                 <rux-card>
-                    <div className="p-6">
+                    <div className="p-6" data-data-management-panel="true">
                         <h3 className="text-lg font-medium text-white border-b border-gray-700 pb-2 mb-4">Data Management</h3>
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <h4 className="text-white font-medium">Local Storage</h4>
-                                <p className="text-sm text-gray-400">Manage your local Hypercore data and caches.</p>
+                        <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-5">
+                            <div className="space-y-3">
+                                <div>
+                                    <h4 className="text-white font-medium">Browser Storage Export</h4>
+                                    <p className="text-sm text-gray-400 leading-relaxed">
+                                        Exports browser localStorage and sessionStorage to a JSON file in your Downloads folder. Electron settings, provider keys, SQLite projections, Hypercore storage, generated media, profile images, model weights, and cache folders are excluded.
+                                    </p>
+                                </div>
+
+                                <div className="rounded-lg border border-gray-800 bg-gray-950/40 p-3 space-y-3">
+                                    <div>
+                                        <h4 className="text-white font-medium">Clear Browser Storage</h4>
+                                        <p className="text-sm text-gray-400 leading-relaxed">
+                                            Removes browser localStorage and sessionStorage only. Secret-like keys are preserved unless explicitly included. Runtime DBs, Hypercore directories, generated media, and credentials outside browser storage are never deleted here.
+                                        </p>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
+                                        <label className="space-y-1">
+                                            <span className="block text-xs uppercase tracking-widest text-gray-500">Confirmation</span>
+                                            <input
+                                                value={clearConfirmation}
+                                                onChange={(e) => setClearConfirmation(e.target.value)}
+                                                placeholder={DATA_MANAGEMENT_CONFIRM_PHRASE}
+                                                className="w-full rounded-md border border-gray-700 bg-gray-900/80 px-3 py-2 text-sm font-mono text-white outline-none focus:border-cyan-400"
+                                                data-data-management-confirm-input="true"
+                                            />
+                                        </label>
+
+                                        <label className="flex items-center gap-2 rounded-md border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs text-amber-100">
+                                            <input
+                                                type="checkbox"
+                                                checked={clearIncludeSecrets}
+                                                onChange={(e) => setClearIncludeSecrets(e.target.checked)}
+                                                data-data-management-include-secrets="true"
+                                            />
+                                            Include secret-like browser keys
+                                        </label>
+                                    </div>
+                                </div>
+
+                                {dataManagementStatus ? (
+                                    <div
+                                        className="rounded-md border border-cyan-500/20 bg-cyan-500/5 px-3 py-2 text-sm text-cyan-100"
+                                        data-data-management-status="true"
+                                    >
+                                        {dataManagementStatus}
+                                    </div>
+                                ) : null}
                             </div>
-                            <div className="flex gap-4">
-                                <rux-button size="small" secondary disabled icon="file-download">Export Data</rux-button>
-                                <rux-button size="small" secondary disabled icon="delete-forever" className="text-red-400 border-red-900/50 hover:border-red-500">Clear Storage</rux-button>
+
+                            <div className="flex lg:flex-col gap-3">
+                                <rux-button
+                                    size="small"
+                                    secondary
+                                    icon="file-download"
+                                    onClick={handleExportBrowserStorage}
+                                    data-data-management-action="export-browser-storage"
+                                >
+                                    Export Data
+                                </rux-button>
+                                <rux-button
+                                    size="small"
+                                    secondary
+                                    icon="delete-forever"
+                                    className="text-red-400 border-red-900/50 hover:border-red-500"
+                                    onClick={handleClearBrowserStorage}
+                                    disabled={clearConfirmation.trim() !== DATA_MANAGEMENT_CONFIRM_PHRASE}
+                                    data-data-management-action="clear-browser-storage"
+                                >
+                                    Clear Storage
+                                </rux-button>
                             </div>
                         </div>
                     </div>

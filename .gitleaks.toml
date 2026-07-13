@@ -1,0 +1,19 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Named Nexus browser storage key, not a credential"
+condition = "AND"
+paths = [
+  '''^docs/CARD_3D_VIEWER_DESIGN\.md$''',
+  '''^src/components/Card3DViewer/nexusConstellations\.ts$'''
+]
+regexTarget = "match"
+regexes = ['''hapa\.nexus\.savedConstellations\.v1''']
+
+[[allowlists]]
+description = "Public deterministic signing identities used only by the P2P test fixture"
+condition = "AND"
+paths = ['''^tests/fixtures/p2pTwoNodeProcess\.cjs$''']
+regexTarget = "match"
+regexes = ['''signingPrivateKey\s*:\s*'MC4CAQAwBQYDK2VwBCIEI[A-Za-z0-9_-]+''']

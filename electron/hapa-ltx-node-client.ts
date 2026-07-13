@@ -1,6 +1,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { ChildProcess, spawn } from 'child_process';
+
 
 const normalizeToken = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
@@ -273,6 +275,15 @@ export const hapaLtxNodeGetJob = async (
   });
 };
 
+export const hapaLtxNodeListJobs = async (
+  options?: { baseUrl?: string; token?: string; timeoutMs?: number },
+): Promise<{ jobs: HapaLtxJob[] }> => {
+  return requestJson<{ jobs: HapaLtxJob[] }>('GET', '/v1/jobs', {
+    ...options,
+  });
+};
+
+
 export const waitForHapaLtxNodeJob = async (
   jobId: string,
   options: {
@@ -431,4 +442,166 @@ export const createHapaLtxImageLoopJob = async (
   }, { timeoutMs: 60_000 });
 
   return waitForHapaLtxNodeJob(created.id, { timeoutMs: 20 * 60_000, pollIntervalMs: 2000 });
+};
+
+let hapaLtxNodeProcess: ChildProcess | null = null;
+let hapaLtxNodeLastError: string | undefined;
+let hapaLtxNodeStartPromise: Promise<void> | null = null;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export const getHapaLtxNodeProcess = () => hapaLtxNodeProcess;
+export const setHapaLtxNodeProcess = (proc: ChildProcess | null) => { hapaLtxNodeProcess = proc; };
+export const getHapaLtxNodeLastError = () => hapaLtxNodeLastError;
+export const setHapaLtxNodeLastError = (err: string | undefined) => { hapaLtxNodeLastError = err; };
+
+export const checkHapaLtxNodeHealth = async (): Promise<boolean> => {
+  const baseUrl = getHapaLtxNodeBaseUrl();
+  try {
+    const response = await fetch(`${baseUrl}/health`, { method: 'GET' });
+    if (!response.ok) return false;
+    const data = await response.json().catch(() => null);
+    return data?.ok === true || response.status === 200;
+  } catch {
+    return false;
+  }
+};
+
+const getHapaLtxNodeLaunchConfigInternal = () => {
+  const baseUrl = getHapaLtxNodeBaseUrl();
+  const parsed = new URL(baseUrl);
+  const hostname = String(parsed.hostname || '').trim() || '127.0.0.1';
+  if (hostname !== '127.0.0.1' && hostname !== 'localhost') {
+    throw new Error(`Auto-launch only supports local Hapa LTX Node hosts. Current host: ${hostname}`);
+  }
+
+  const home = os.homedir();
+  const installCandidates = [
+    path.join(home, 'Documents', 'Codex', '2026-05-19', 'thoroughly-review-the-hapa-worldbuilding-wiki', 'hapa-ltx-node'),
+    path.join(home, 'Desktop', 'hapa-ltx-node'),
+    path.join(home, 'hapa-ltx-node'),
+  ];
+  const installDir = installCandidates.find((candidate) => fs.existsSync(candidate));
+  if (!installDir) {
+    throw new Error('Hapa LTX Node installation not found in candidate paths');
+  }
+
+  const port = Number.parseInt(parsed.port || '8753', 10);
+  const safePort = Number.isFinite(port) && port > 0 ? port : 8753;
+  const token = getHapaLtxNodeToken();
+  const pythonCandidates = [
+    path.join(installDir, '.venv', 'bin', 'python3'),
+    path.join(installDir, '.venv', 'bin', 'python'),
+  ];
+  const pythonPath = pythonCandidates.find((candidate) => fs.existsSync(candidate)) || 'python3';
+
+  return {
+    installDir,
+    pythonPath,
+    host: hostname,
+    port: safePort,
+    token,
+  };
+};
+
+export const ensureHapaLtxNodeRunning = async (): Promise<void> => {
+  if (await checkHapaLtxNodeHealth()) return;
+  if (hapaLtxNodeStartPromise) {
+    await hapaLtxNodeStartPromise;
+    return;
+  }
+
+  hapaLtxNodeStartPromise = (async () => {
+    if (await checkHapaLtxNodeHealth()) return;
+
+    const launch = getHapaLtxNodeLaunchConfigInternal();
+    const moduleEntry = path.join(launch.installDir, 'hapa_ltx_node', '__main__.py');
+    const startScript = path.join(launch.installDir, 'hapa_ltx_node');
+    if (!fs.existsSync(moduleEntry) && !fs.existsSync(startScript)) {
+      throw new Error(`Hapa LTX Node backend not found at ${launch.installDir}`);
+    }
+
+    if (!hapaLtxNodeProcess || hapaLtxNodeProcess.killed || hapaLtxNodeProcess.exitCode !== null) {
+      console.log('[HapaLtx] Auto-starting local Hapa LTX Node backend', {
+        host: launch.host,
+        port: launch.port,
+        installDir: launch.installDir,
+        pythonPath: launch.pythonPath,
+      });
+
+      const env: Record<string, string> = {
+        ...process.env,
+        PYTHONUNBUFFERED: '1',
+        HAPA_LTX_HOST: launch.host,
+        HAPA_LTX_PORT: String(launch.port),
+        HAPA_LTX_TOKEN: launch.token,
+      };
+
+      const runtimeRoot = path.join(launch.installDir, 'runtimes', 'ltx-2-mlx');
+      if (!process.env.HAPA_LTX_MLX_CMD && fs.existsSync(runtimeRoot)) {
+        env.HAPA_LTX_BACKEND = 'local_mlx';
+        env.HAPA_LTX_MLX_CMD = `/Users/calderwong/.local/bin/uv run --directory ${runtimeRoot} ltx-2-mlx generate --prompt {prompt} --output {out} --model dgrauet/ltx-2.3-mlx-q4 --distilled --width {width} --height {height} --frames {frames} --frame-rate {fps} --stage1-steps 4 --stage2-steps 2 --seed {seed}`;
+      }
+
+      const child = spawn(
+        launch.pythonPath,
+        ['-m', 'hapa_ltx_node', 'start'],
+        {
+          cwd: launch.installDir,
+          detached: false,
+          stdio: 'pipe',
+          env,
+        },
+      );
+
+      hapaLtxNodeProcess = child;
+      hapaLtxNodeLastError = undefined;
+
+      if (child.stdout) {
+        child.stdout.on('data', (data) => {
+          console.log(`[HapaLtx]: ${data.toString().trim()}`);
+        });
+      }
+      if (child.stderr) {
+        child.stderr.on('data', (data) => {
+          console.error(`[HapaLtx Err]: ${data.toString().trim()}`);
+        });
+      }
+
+      child.on('exit', (code, signal) => {
+        hapaLtxNodeProcess = null;
+        hapaLtxNodeLastError =
+          code && code !== 0
+            ? `Hapa LTX Node exited with code ${code}${signal ? ` (signal ${signal})` : ''}`
+            : hapaLtxNodeLastError;
+      });
+
+      child.on('error', (err) => {
+        hapaLtxNodeProcess = null;
+        hapaLtxNodeLastError = err.message;
+      });
+    }
+
+    const start = Date.now();
+    while (Date.now() - start < 60_000) {
+      if (await checkHapaLtxNodeHealth()) return;
+      if (hapaLtxNodeProcess && hapaLtxNodeProcess.exitCode !== null) break;
+      await sleep(1000);
+    }
+  })();
+
+  try {
+    await hapaLtxNodeStartPromise;
+  } finally {
+    hapaLtxNodeStartPromise = null;
+  }
+};
+
+export const stopHapaLtxNode = async (): Promise<boolean> => {
+  if (hapaLtxNodeProcess && !hapaLtxNodeProcess.killed && hapaLtxNodeProcess.exitCode === null) {
+    hapaLtxNodeProcess.kill();
+    hapaLtxNodeProcess = null;
+    return true;
+  }
+  return false;
 };

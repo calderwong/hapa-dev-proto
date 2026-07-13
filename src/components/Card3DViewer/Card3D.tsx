@@ -2,15 +2,16 @@ import React, { useRef, useState, useMemo, useEffect } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Html, RoundedBox } from '@react-three/drei';
 import * as THREE from 'three';
+import { acquireNexusTexture, resolveTextureSource, type NexusTextureHandle } from './textureCache';
 
 // Tier colors and labels
-const TIER_CONFIG: Record<string, { color: string; label: string; glow: number }> = {
-    common: { color: '#6b7280', label: 'COMMON', glow: 0.2 },
-    uncommon: { color: '#10b981', label: 'UNCOMMON', glow: 0.3 },
-    rare: { color: '#3b82f6', label: 'RARE', glow: 0.4 },
-    epic: { color: '#a855f7', label: 'EPIC', glow: 0.5 },
-    legendary: { color: '#f97316', label: 'LEGENDARY', glow: 0.6 },
-    mythic: { color: '#ec4899', label: 'MYTHIC', glow: 0.8 },
+const TIER_CONFIG: Record<string, { color: string; label: string; glow: number; trim: string }> = {
+    common: { color: '#6b7280', label: 'COMMON', glow: 0.2, trim: '#94a3b8' },
+    uncommon: { color: '#10b981', label: 'UNCOMMON', glow: 0.3, trim: '#34d399' },
+    rare: { color: '#3b82f6', label: 'RARE', glow: 0.4, trim: '#60a5fa' },
+    epic: { color: '#a855f7', label: 'EPIC', glow: 0.5, trim: '#c084fc' },
+    legendary: { color: '#f97316', label: 'LEGENDARY', glow: 0.6, trim: '#fbbf24' },
+    mythic: { color: '#ec4899', label: 'MYTHIC', glow: 0.8, trim: '#f0abfc' },
 };
 
 const TIER_TEXT_CLASS: Record<string, string> = {
@@ -31,6 +32,35 @@ const MEDIA_ICONS: Record<string, string> = {
 };
 
 let MEDIA_OVERLAY_TEXTURE: THREE.CanvasTexture | null = null;
+const COMPACT_CARD_PLANE_GEOMETRY = new THREE.PlaneGeometry(1, 1);
+const COMPACT_CARD_MATERIAL_CACHE = new Map<string, THREE.MeshBasicMaterial>();
+
+const MEDIA_ACCENT_COLORS: Record<string, string> = {
+    video: '#a855f7',
+    image: '#22d3ee',
+    audio: '#f59e0b',
+    document: '#64748b',
+};
+
+function getCompactCardMaterial(color: string, opacity = 1, additive = false): THREE.MeshBasicMaterial {
+    const key = `${color}:${opacity.toFixed(3)}:${additive ? 'add' : 'normal'}`;
+    const cached = COMPACT_CARD_MATERIAL_CACHE.get(key);
+    if (cached) return cached;
+
+    const material = new THREE.MeshBasicMaterial({
+        color,
+        transparent: opacity < 1 || additive,
+        opacity,
+        blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        depthWrite: opacity >= 1 && !additive,
+        depthTest: true,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+    });
+    material.userData.nexusSharedMaterial = true;
+    COMPACT_CARD_MATERIAL_CACHE.set(key, material);
+    return material;
+}
 
 function getMediaOverlayTexture(): THREE.CanvasTexture | null {
     if (MEDIA_OVERLAY_TEXTURE) return MEDIA_OVERLAY_TEXTURE;
@@ -90,11 +120,17 @@ interface Card3DProps {
     hasImages?: boolean;
     childCount?: number;
     labelLodDistance?: number;
+    motionEnabled?: boolean;
+    textureEnabled?: boolean;
+    searchHighlight?: 'match' | 'neighbor' | null;
+    videoPlaybackState?: 'active' | 'queued' | null;
+    globalMuted?: boolean;
     skills?: string[];
     lore?: string;
     facts?: string[];
     desires?: string[];
     keyTerms?: string[];
+    onAssetError?: (issue: { cardId: string; source: string; message: string }) => void;
     onClick?: () => void;
     onDoubleClick?: () => void;
 }
@@ -116,11 +152,17 @@ export const Card3D: React.FC<Card3DProps> = ({
     hasImages = false,
     childCount = 0,
     labelLodDistance = 12,
+    motionEnabled = true,
+    textureEnabled = true,
+    searchHighlight = null,
+    videoPlaybackState = null,
+    globalMuted = true,
     skills = [],
     lore,
     facts = [],
     desires = [],
     keyTerms = [],
+    onAssetError,
     onClick,
     onDoubleClick,
 }) => {
@@ -155,103 +197,43 @@ export const Card3D: React.FC<Card3DProps> = ({
 
     useEffect(() => {
         let cancelled = false;
+        let handle: NexusTextureHandle | null = null;
         setTexture(null);
         setTextureFailed(false);
         setResolvedThumbnailUrl(null);
-        if (!thumbnailUrl) return;
-
-        const resolveUrl = async (): Promise<string> => {
-            const raw = String(thumbnailUrl);
-            if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('http://') || raw.startsWith('https://')) {
-                return raw;
-            }
-            const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as any;
-            const isWindowsPath = /^[A-Za-z]:[\\/]/.test(raw);
-            const isUncPath = raw.startsWith('\\\\');
-
-            if (raw.startsWith('file://') || isWindowsPath || isUncPath) {
-                const decoded = (() => {
-                    try {
-                        return decodeURI(raw);
-                    } catch {
-                        return raw;
-                    }
-                })();
-
-                const localPath = decoded.startsWith('file://')
-                    ? decoded.replace(/^file:\/\//, '').replace(/^\/+/, '').replace(/\//g, '\\')
-                    : decoded;
-
-                if (api?.readFileAsBase64) {
-                    const result = await api.readFileAsBase64(localPath);
-                    if (typeof result === 'string') {
-                        const mimeType = localPath.toLowerCase().endsWith('.png')
-                            ? 'image/png'
-                            : localPath.toLowerCase().endsWith('.jpg') || localPath.toLowerCase().endsWith('.jpeg')
-                                ? 'image/jpeg'
-                                : localPath.toLowerCase().endsWith('.webp')
-                                    ? 'image/webp'
-                                    : localPath.toLowerCase().endsWith('.gif')
-                                        ? 'image/gif'
-                                        : 'application/octet-stream';
-                        return `data:${mimeType};base64,${result}`;
-                    }
-                    if (result?.base64) {
-                        const mimeType = result.mimeType || 'application/octet-stream';
-                        return `data:${mimeType};base64,${result.base64}`;
-                    }
-                }
-            }
-            return raw;
-        };
+        if (!thumbnailUrl || !textureEnabled) return;
 
         (async () => {
             try {
-                const url = await resolveUrl();
+                const url = await resolveTextureSource(thumbnailUrl);
                 if (cancelled) return;
                 setResolvedThumbnailUrl(url);
-            } catch {
+
+                const nextHandle = await acquireNexusTexture(url);
+                if (cancelled) {
+                    nextHandle.release();
+                    return;
+                }
+
+                handle = nextHandle;
+                setTexture(nextHandle.texture);
+            } catch (error) {
                 if (cancelled) return;
-                setResolvedThumbnailUrl(null);
+                setTexture(null);
                 setTextureFailed(true);
+                onAssetError?.({
+                    cardId,
+                    source: thumbnailUrl,
+                    message: error instanceof Error ? error.message : 'Unable to load thumbnail texture',
+                });
             }
         })();
 
         return () => {
             cancelled = true;
+            handle?.release();
         };
-    }, [thumbnailUrl]);
-
-    useEffect(() => {
-        let cancelled = false;
-        setTexture(null);
-        setTextureFailed(false);
-        if (!resolvedThumbnailUrl) return;
-
-        const loader = new THREE.TextureLoader();
-        loader.load(
-            resolvedThumbnailUrl,
-            (tex) => {
-                if (cancelled) return;
-                tex.colorSpace = THREE.SRGBColorSpace;
-                tex.minFilter = THREE.LinearFilter;
-                tex.magFilter = THREE.LinearFilter;
-                tex.generateMipmaps = false;
-                tex.needsUpdate = true;
-                setTexture(tex);
-            },
-            undefined,
-            (_err) => {
-                if (cancelled) return;
-                setTexture(null);
-                setTextureFailed(true);
-            }
-        );
-
-        return () => {
-            cancelled = true;
-        };
-    }, [resolvedThumbnailUrl]);
+    }, [cardId, onAssetError, textureEnabled, thumbnailUrl]);
 
     const mediaOverlayTexture = useMemo(() => getMediaOverlayTexture(), []);
     
@@ -259,18 +241,25 @@ export const Card3D: React.FC<Card3DProps> = ({
     // Also compute distance-based LOD for labels
     useFrame((state) => {
         if (groupRef.current) {
-            const floatIntensity = isFocused ? 0.08 : 0.04;
-            const rotateIntensity = isFocused ? 0.03 : hovered ? 0.02 : 0;
-            groupRef.current.position.y = position[1] + Math.sin(state.clock.elapsedTime * 0.5 + cardId.charCodeAt(0)) * floatIntensity;
+            if (motionEnabled) {
+                const floatIntensity = isFocused ? 0.08 : 0.04;
+                const rotateIntensity = isFocused ? 0.03 : hovered ? 0.02 : 0;
+                groupRef.current.position.y = position[1] + Math.sin(state.clock.elapsedTime * 0.5 + cardId.charCodeAt(0)) * floatIntensity;
 
-            const baseRotY = Math.sin(state.clock.elapsedTime * 0.3) * rotateIntensity;
-            const camDx = camera.position.x - groupRef.current.position.x;
-            const camDy = camera.position.y - groupRef.current.position.y;
-            const tiltX = hovered && !isFocused ? THREE.MathUtils.clamp(camDy * 0.03, -0.18, 0.18) : 0;
-            const tiltY = hovered && !isFocused ? THREE.MathUtils.clamp(-camDx * 0.03, -0.18, 0.18) : 0;
-            groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, tiltX, 0.12);
-            groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, baseRotY + tiltY, 0.12);
-            groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, 0, 0.12);
+                const baseRotY = Math.sin(state.clock.elapsedTime * 0.3) * rotateIntensity;
+                const camDx = camera.position.x - groupRef.current.position.x;
+                const camDy = camera.position.y - groupRef.current.position.y;
+                const tiltX = hovered && !isFocused ? THREE.MathUtils.clamp(camDy * 0.03, -0.18, 0.18) : 0;
+                const tiltY = hovered && !isFocused ? THREE.MathUtils.clamp(-camDx * 0.03, -0.18, 0.18) : 0;
+                groupRef.current.rotation.x = THREE.MathUtils.lerp(groupRef.current.rotation.x, tiltX, 0.12);
+                groupRef.current.rotation.y = THREE.MathUtils.lerp(groupRef.current.rotation.y, baseRotY + tiltY, 0.12);
+                groupRef.current.rotation.z = THREE.MathUtils.lerp(groupRef.current.rotation.z, 0, 0.12);
+            } else {
+                groupRef.current.position.y = position[1];
+                groupRef.current.rotation.x = 0;
+                groupRef.current.rotation.y = 0;
+                groupRef.current.rotation.z = 0;
+            }
 
             // Distance-based label LOD
             const dist = camera.position.distanceTo(groupRef.current.position);
@@ -279,17 +268,30 @@ export const Card3D: React.FC<Card3DProps> = ({
         }
     });
     
-    // Badge indicators
-    const badges: string[] = [];
-    if (hasSummary) badges.push('📝');
-    if (hasKeyTerms) badges.push('🔑');
-    if (hasImages) badges.push('🖼️');
-    if (childCount > 0) badges.push(`👶${childCount}`);
+    // Utility indicators
+    const utilityChips: string[] = [];
+    if (hasSummary) utilityChips.push('SUM');
+    if (hasKeyTerms) utilityChips.push('KEY');
+    if (hasImages) utilityChips.push('IMG');
+    if (childCount > 0) utilityChips.push(`CH ${childCount}`);
 
     const mediaWidth = cardWidth - 0.24;
     const mediaHeight = cardHeight * 0.56;
 
-    const detailLevel = isFocused ? 2 : hovered ? 1 : 0;
+    const renderRichChassis = isFocused || hovered || showLabel;
+    const detailLevel = isFocused ? 2 : hovered || showLabel ? 1 : 0;
+    const trimOpacity = isFocused ? 0.95 : hovered ? 0.75 : 0.55;
+    const lensOpacity = isFocused ? 0.16 : hovered ? 0.12 : 0.07;
+    const searchHighlightColor = searchHighlight === 'match'
+        ? '#fbbf24'
+        : searchHighlight === 'neighbor'
+            ? '#22d3ee'
+            : null;
+    const videoPlaybackColor = videoPlaybackState === 'active'
+        ? '#f59e0b'
+        : videoPlaybackState === 'queued'
+            ? '#64748b'
+            : null;
 
     const lorePreview = useMemo(() => {
         const raw = String(lore ?? '').replace(/\s+/g, ' ').trim();
@@ -339,10 +341,10 @@ export const Card3D: React.FC<Card3DProps> = ({
                 receiveShadow
             >
                 <meshStandardMaterial
-                    color={tierConfig.color}
+                    color={tierConfig.trim}
                     metalness={0.9}
-                    roughness={0.25}
-                    emissive={tierConfig.color}
+                    roughness={0.18}
+                    emissive={tierConfig.trim}
                     emissiveIntensity={isFocused ? 0.25 : hovered ? 0.12 : 0.05}
                 />
             </RoundedBox>
@@ -356,29 +358,70 @@ export const Card3D: React.FC<Card3DProps> = ({
                 receiveShadow
             >
                 <meshPhysicalMaterial
-                    color="#0b1220"
-                    metalness={0.25}
-                    roughness={0.72}
-                    clearcoat={0.35}
-                    clearcoatRoughness={0.85}
+                    color="#060b14"
+                    metalness={0.38}
+                    roughness={0.64}
+                    clearcoat={0.52}
+                    clearcoatRoughness={0.62}
                 />
             </RoundedBox>
+
+            {renderRichChassis && (
+                <>
+                    <RoundedBox
+                        args={[0.055, cardHeight - 0.34, 0.035]}
+                        radius={0.02}
+                        smoothness={3}
+                        position={[-cardWidth / 2 + 0.075, -0.04, cardDepth / 2 + 0.028]}
+                    >
+                        <meshStandardMaterial
+                            color={tierConfig.trim}
+                            metalness={0.88}
+                            roughness={0.22}
+                            emissive={tierConfig.color}
+                            emissiveIntensity={isFocused ? 0.18 : 0.07}
+                            transparent
+                            opacity={trimOpacity}
+                        />
+                    </RoundedBox>
+                    <RoundedBox
+                        args={[0.055, cardHeight - 0.34, 0.035]}
+                        radius={0.02}
+                        smoothness={3}
+                        position={[cardWidth / 2 - 0.075, -0.04, cardDepth / 2 + 0.028]}
+                    >
+                        <meshStandardMaterial
+                            color={tierConfig.trim}
+                            metalness={0.88}
+                            roughness={0.22}
+                            emissive={tierConfig.color}
+                            emissiveIntensity={isFocused ? 0.18 : 0.07}
+                            transparent
+                            opacity={trimOpacity}
+                        />
+                    </RoundedBox>
+                </>
+            )}
             
             {/* Quality bar at top */}
             <mesh position={[0, cardHeight / 2 - 0.06, cardDepth / 2 + 0.005]}>
                 <planeGeometry args={[cardWidth - 0.1, 0.08]} />
-                <meshBasicMaterial color={tierConfig.color} />
+                <meshBasicMaterial color={tierConfig.trim} />
             </mesh>
 
             <mesh position={[cardWidth / 2 - 0.14, cardHeight / 2 - 0.14, cardDepth / 2 + 0.01]}>
-                <circleGeometry args={[0.06, 16]} />
+                <ringGeometry args={[0.04, 0.067, 18]} />
                 <meshStandardMaterial
-                    color="#0b1220"
-                    metalness={0.8}
-                    roughness={0.35}
+                    color={tierConfig.trim}
+                    metalness={0.92}
+                    roughness={0.2}
                     emissive={tierConfig.color}
-                    emissiveIntensity={hovered || isFocused ? 0.2 : 0.08}
+                    emissiveIntensity={hovered || isFocused ? 0.24 : 0.08}
                 />
+            </mesh>
+            <mesh position={[cardWidth / 2 - 0.14, cardHeight / 2 - 0.14, cardDepth / 2 + 0.012]}>
+                <circleGeometry args={[0.026, 16]} />
+                <meshBasicMaterial color="#020617" toneMapped={false} />
             </mesh>
             
             {/* Main content area - show thumbnail or placeholder */}
@@ -391,9 +434,9 @@ export const Card3D: React.FC<Card3DProps> = ({
                 <meshStandardMaterial
                     color="#070b12"
                     metalness={0.65}
-                    roughness={0.32}
-                    emissive={tierConfig.color}
-                    emissiveIntensity={isFocused ? 0.08 : hovered ? 0.05 : 0.02}
+                    roughness={0.28}
+                    emissive={tierConfig.trim}
+                    emissiveIntensity={isFocused ? 0.1 : hovered ? 0.06 : 0.025}
                 />
             </RoundedBox>
 
@@ -419,6 +462,52 @@ export const Card3D: React.FC<Card3DProps> = ({
                     />
                 )}
             </mesh>
+
+            {renderRichChassis && (
+                <>
+                    {[
+                        [-1, 1],
+                        [1, 1],
+                        [-1, -1],
+                        [1, -1],
+                    ].map(([xSign, ySign]) => (
+                        <group
+                            key={`bracket:${xSign}:${ySign}`}
+                            position={[
+                                xSign * (mediaWidth / 2 - 0.08),
+                                0.15 + ySign * (mediaHeight / 2 - 0.08),
+                                cardDepth / 2 + 0.033,
+                            ]}
+                            rotation={[0, 0, xSign * ySign < 0 ? Math.PI / 2 : 0]}
+                        >
+                            <mesh position={[xSign * 0.045, 0, 0]} renderOrder={2010}>
+                                <planeGeometry args={[0.12, 0.018]} />
+                                <meshBasicMaterial color={tierConfig.trim} transparent opacity={trimOpacity} depthWrite={false} toneMapped={false} />
+                            </mesh>
+                            <mesh position={[0, ySign * 0.045, 0]} renderOrder={2010}>
+                                <planeGeometry args={[0.018, 0.12]} />
+                                <meshBasicMaterial color={tierConfig.trim} transparent opacity={trimOpacity} depthWrite={false} toneMapped={false} />
+                            </mesh>
+                        </group>
+                    ))}
+                    <mesh position={[0, 0.15, cardDepth / 2 + 0.034]} renderOrder={2015}>
+                        <planeGeometry args={[mediaWidth + 0.02, mediaHeight + 0.02]} />
+                        <meshPhysicalMaterial
+                            color="#dbeafe"
+                            transparent
+                            opacity={lensOpacity}
+                            roughness={0.03}
+                            metalness={0}
+                            transmission={0.35}
+                            thickness={0.04}
+                            ior={1.2}
+                            clearcoat={1}
+                            clearcoatRoughness={0.08}
+                            depthWrite={false}
+                        />
+                    </mesh>
+                </>
+            )}
 
             {!texture && (
                 <mesh position={[0, 0.15, cardDepth / 2 + 0.009]} renderOrder={11}>
@@ -484,15 +573,30 @@ export const Card3D: React.FC<Card3DProps> = ({
                 wrapperClass="pointer-events-none"
             >
                 <div className="select-none w-44">
-                    <div className="rounded-lg border border-gray-700/60 bg-gray-950/75 backdrop-blur-sm px-2 py-1.5">
+                    <div className="rounded-lg border border-gray-700/60 bg-gray-950/80 backdrop-blur-sm px-2 py-1.5 shadow-[0_0_18px_rgba(15,23,42,0.7)]">
                         <div className="flex items-center justify-between">
                             <div
                                 className={`text-[8px] font-bold tracking-[0.22em] opacity-90 ${tierTextClass}`}
                             >
                                 {tierConfig.label}
                             </div>
-                            <div className="text-[10px] opacity-75">{mediaIcon}</div>
+                            <div className="flex items-center gap-1">
+                                <span className="rounded border border-gray-700/60 bg-black/30 px-1 text-[7px] font-mono text-gray-400">HAPA</span>
+                                <span className="text-[10px] opacity-75">{mediaIcon}</span>
+                            </div>
                         </div>
+
+                        {videoPlaybackState && (
+                            <div className={`mt-1 rounded border px-1.5 py-0.5 text-center text-[7px] font-mono ${
+                                videoPlaybackState === 'active'
+                                    ? 'border-amber-500/35 bg-amber-950/35 text-amber-200'
+                                    : 'border-gray-700/70 bg-gray-900/70 text-gray-400'
+                            }`}>
+                                {videoPlaybackState === 'active'
+                                    ? globalMuted ? 'VIDEO ACTIVE / MUTED' : 'VIDEO ACTIVE / AUDIO'
+                                    : 'VIDEO QUEUED'}
+                            </div>
+                        )}
 
                         {(!thumbnailUrl || !texture || textureFailed) && (
                             <div className="mt-1 flex items-center justify-center h-16 rounded bg-gray-900/60 border border-gray-800/60">
@@ -504,11 +608,11 @@ export const Card3D: React.FC<Card3DProps> = ({
                             {name?.substring(0, 28) || 'Untitled'}
                         </div>
 
-                        {badges.length > 0 && (
+                        {utilityChips.length > 0 && (
                             <div className="flex justify-center gap-1 mt-1">
-                                {badges.map((badge, i) => (
-                                    <span key={i} className="text-[8px] bg-gray-800/60 border border-gray-700/60 px-1 rounded">
-                                        {badge}
+                                {utilityChips.map((chip, i) => (
+                                    <span key={i} className="text-[7px] font-mono bg-gray-800/70 border border-gray-700/70 text-gray-200 px-1 rounded">
+                                        {chip}
                                     </span>
                                 ))}
                             </div>
@@ -527,7 +631,7 @@ export const Card3D: React.FC<Card3DProps> = ({
                     {keyTerms.length > 0 && (
                         <div className="mt-1.5 flex flex-wrap justify-center gap-0.5">
                             {keyTerms.slice(0, 3).map((term, i) => (
-                                <span key={i} className="text-[7px] bg-emerald-900/60 text-emerald-300 px-1 py-0.5 rounded">
+                                <span key={i} className="text-[7px] font-mono bg-emerald-950/70 border border-emerald-500/25 text-emerald-300 px-1 py-0.5 rounded">
                                     {term.length > 12 ? term.slice(0, 10) + '…' : term}
                                 </span>
                             ))}
@@ -538,8 +642,8 @@ export const Card3D: React.FC<Card3DProps> = ({
                     {skills.length > 0 && (
                         <div className="mt-1 flex flex-wrap justify-center gap-0.5">
                             {skills.slice(0, detailLevel >= 2 ? 3 : 2).map((skill, i) => (
-                                <span key={i} className="text-[7px] bg-amber-900/60 text-amber-300 px-1 py-0.5 rounded font-bold">
-                                    ⚡ {skill.length > 10 ? skill.slice(0, 8) + '…' : skill}
+                                <span key={i} className="text-[7px] bg-amber-950/70 border border-amber-500/25 text-amber-300 px-1 py-0.5 rounded font-bold">
+                                    {skill.length > 10 ? skill.slice(0, 8) + '…' : skill}
                                 </span>
                             ))}
                         </div>
@@ -548,13 +652,13 @@ export const Card3D: React.FC<Card3DProps> = ({
                     {(factChips.length > 0 || desireChips.length > 0) && (
                         <div className="mt-1 flex flex-wrap justify-center gap-0.5">
                             {factChips.map((t, i) => (
-                                <span key={`f:${i}`} className="text-[7px] bg-cyan-900/50 text-cyan-200 px-1 py-0.5 rounded">
-                                    ✓ {String(t).length > 18 ? String(t).slice(0, 16) + '…' : String(t)}
+                                <span key={`f:${i}`} className="text-[7px] bg-cyan-950/60 border border-cyan-500/25 text-cyan-200 px-1 py-0.5 rounded">
+                                    {String(t).length > 18 ? String(t).slice(0, 16) + '…' : String(t)}
                                 </span>
                             ))}
                             {desireChips.map((t, i) => (
-                                <span key={`d:${i}`} className="text-[7px] bg-fuchsia-900/45 text-fuchsia-200 px-1 py-0.5 rounded">
-                                    ⇢ {String(t).length > 18 ? String(t).slice(0, 16) + '…' : String(t)}
+                                <span key={`d:${i}`} className="text-[7px] bg-fuchsia-950/55 border border-fuchsia-500/25 text-fuchsia-200 px-1 py-0.5 rounded">
+                                    {String(t).length > 18 ? String(t).slice(0, 16) + '…' : String(t)}
                                 </span>
                             ))}
                         </div>
@@ -577,6 +681,31 @@ export const Card3D: React.FC<Card3DProps> = ({
                     <meshBasicMaterial color={thumbnailStatusColor} toneMapped={false} depthWrite={false} depthTest={false} />
                 </mesh>
             )}
+
+            {searchHighlightColor && (
+                <mesh position={[0, 0, -0.095]} rotation={[0, 0, 0]} renderOrder={45}>
+                    <ringGeometry args={[cardWidth * 0.59, cardWidth * 0.65, 6]} />
+                    <meshBasicMaterial
+                        color={searchHighlightColor}
+                        transparent
+                        opacity={searchHighlight === 'match' ? 0.9 : 0.46}
+                        side={THREE.DoubleSide}
+                        toneMapped={false}
+                    />
+                </mesh>
+            )}
+
+            {videoPlaybackColor && (
+                <mesh position={[-cardWidth / 2 + 0.14, cardHeight / 2 - 0.14, cardDepth / 2 + 0.04]} renderOrder={52}>
+                    <ringGeometry args={[0.045, 0.075, 16]} />
+                    <meshBasicMaterial
+                        color={videoPlaybackColor}
+                        transparent
+                        opacity={videoPlaybackState === 'active' ? 0.9 : 0.45}
+                        toneMapped={false}
+                    />
+                </mesh>
+            )}
             
             {/* Focus ring - animated */}
             {isFocused && (
@@ -589,6 +718,118 @@ export const Card3D: React.FC<Card3DProps> = ({
                         side={THREE.DoubleSide}
                     />
                 </mesh>
+            )}
+        </group>
+    );
+};
+
+interface CompactCard3DProps {
+    cardId: string;
+    name: string;
+    tier?: string;
+    mediaKind?: string;
+    position?: [number, number, number];
+    scale?: number;
+    isFocused?: boolean;
+    isParent?: boolean;
+    isChild?: boolean;
+    childCount?: number;
+    searchHighlight?: 'match' | 'neighbor' | null;
+    onClick?: () => void;
+    onDoubleClick?: () => void;
+}
+
+export const CompactCard3D: React.FC<CompactCard3DProps> = ({
+    cardId,
+    name,
+    tier = 'common',
+    mediaKind = 'document',
+    position = [0, 0, 0],
+    scale = 1,
+    isFocused = false,
+    isParent = false,
+    isChild = false,
+    childCount = 0,
+    searchHighlight = null,
+    onClick,
+    onDoubleClick,
+}) => {
+    const [hovered, setHovered] = useState(false);
+    const tierConfig = TIER_CONFIG[tier] || TIER_CONFIG.common;
+    const mediaIcon = MEDIA_ICONS[mediaKind] || MEDIA_ICONS.document;
+    const mediaAccent = MEDIA_ACCENT_COLORS[mediaKind] || MEDIA_ACCENT_COLORS.document;
+    const relationColor = isParent ? '#22d3ee' : isChild ? '#a855f7' : tierConfig.trim;
+    const searchHighlightColor = searchHighlight === 'match'
+        ? '#fbbf24'
+        : searchHighlight === 'neighbor'
+            ? '#22d3ee'
+            : null;
+    const cardWidth = 1.8;
+    const cardHeight = 2.4;
+
+    return (
+        <group
+            position={position}
+            scale={(hovered || isFocused || searchHighlight === 'match') ? scale * 1.08 : scale}
+            onClick={onClick}
+            onDoubleClick={onDoubleClick}
+            onPointerOver={() => setHovered(true)}
+            onPointerOut={() => setHovered(false)}
+            dispose={null}
+        >
+            <mesh scale={[cardWidth, cardHeight, 1]} renderOrder={30}>
+                <primitive attach="geometry" object={COMPACT_CARD_PLANE_GEOMETRY} />
+                <primitive attach="material" object={getCompactCardMaterial('#050914', 0.96)} />
+            </mesh>
+
+            <mesh position={[0, cardHeight / 2 - 0.06, 0.012]} scale={[cardWidth - 0.12, 0.08, 1]} renderOrder={31}>
+                <primitive attach="geometry" object={COMPACT_CARD_PLANE_GEOMETRY} />
+                <primitive attach="material" object={getCompactCardMaterial(tierConfig.trim, 0.92)} />
+            </mesh>
+
+            <mesh position={[0, 0.08, 0.014]} scale={[cardWidth - 0.34, cardHeight * 0.54, 1]} renderOrder={31}>
+                <primitive attach="geometry" object={COMPACT_CARD_PLANE_GEOMETRY} />
+                <primitive attach="material" object={getCompactCardMaterial(mediaAccent, hovered || isFocused ? 0.22 : 0.12)} />
+            </mesh>
+
+            <mesh position={[0, -cardHeight / 2 + 0.12, 0.016]} scale={[cardWidth - 0.34, 0.055, 1]} renderOrder={32}>
+                <primitive attach="geometry" object={COMPACT_CARD_PLANE_GEOMETRY} />
+                <primitive attach="material" object={getCompactCardMaterial(relationColor, isParent || isChild ? 0.9 : 0.45)} />
+            </mesh>
+
+            {searchHighlightColor && (
+                <mesh position={[0, 0, -0.02]} scale={[cardWidth * 1.12, cardHeight * 1.12, 1]} renderOrder={28}>
+                    <primitive attach="geometry" object={COMPACT_CARD_PLANE_GEOMETRY} />
+                    <primitive attach="material" object={getCompactCardMaterial(searchHighlightColor, searchHighlight === 'match' ? 0.26 : 0.16, true)} />
+                </mesh>
+            )}
+
+            {(hovered || isFocused) && (
+                <mesh position={[0, 0, -0.018]} scale={[cardWidth * 1.08, cardHeight * 1.08, 1]} renderOrder={29}>
+                    <primitive attach="geometry" object={COMPACT_CARD_PLANE_GEOMETRY} />
+                    <primitive attach="material" object={getCompactCardMaterial(tierConfig.color, isFocused ? 0.22 : 0.14, true)} />
+                </mesh>
+            )}
+
+            {(hovered || isFocused) && (
+                <Html
+                    position={[0, -cardHeight * 0.64, 0.04]}
+                    center
+                    distanceFactor={7}
+                    wrapperClass="pointer-events-none"
+                >
+                    <div className="select-none w-36 rounded-md border border-gray-700/70 bg-gray-950/85 px-2 py-1 text-center shadow-[0_0_14px_rgba(15,23,42,0.75)]">
+                        <div className="flex items-center justify-center gap-1 text-[9px] font-mono text-gray-300">
+                            <span>{mediaIcon}</span>
+                            <span className="truncate">{name || 'Untitled'}</span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-center gap-1 text-[7px] font-mono">
+                            <span style={{ color: tierConfig.trim }}>{tierConfig.label}</span>
+                            <span className="text-gray-500">{cardId.slice(-4)}</span>
+                            {childCount > 0 && <span className="text-purple-300">CH {childCount}</span>}
+                        </div>
+                    </div>
+                </Html>
             )}
         </group>
     );

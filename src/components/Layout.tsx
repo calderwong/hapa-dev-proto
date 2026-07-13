@@ -1,8 +1,19 @@
 // @ts-nocheck
 import React from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
+import {
+    ArrowLeft,
+    Bug,
+    Clock3,
+    LogOut,
+    Smartphone,
+    UserRound,
+    Video,
+    Volume2,
+    VolumeX,
+} from 'lucide-react';
 import PetPortal from './pets/PetPortal';
-import CardHand from './cards/CardHand';
+import { DevProtoHeaderHand } from '../overcard/DevProtoHeaderHand';
 import { DragCanvas } from './DragCanvas';
 import { useDragCanvas } from '../contexts/DragCanvasContext';
 import { createFlyingCardClone } from '../hooks/useAnime';
@@ -10,6 +21,11 @@ import { useNavigationHistory } from '../contexts/NavigationHistoryContext';
 import { UiModeSwitcher } from '../gravity/UiModeSwitcher';
 import { MODE_CONFIG, animationSpeedToMs } from '../gravity/uiModes';
 import { useUiModeStore } from '../gravity/useUiModeStore';
+import { prefetchNexusRoute } from '../nexusRouteLoader';
+import { useLiveCards } from '../contexts/useLiveCards';
+import { useHand } from '../contexts/HandContext';
+
+const MENU_STACKS_KEY = 'hapa.menuStacks.v1';
 
 // Ensure icon path is set
 if (typeof window !== 'undefined') {
@@ -48,12 +64,15 @@ const NAV_ITEMS: NavItemConfig[] = [
     { path: '/', label: 'Chat', icon: 'chat' },
     { path: '/master', label: 'Master', icon: 'dashboard' },
     { path: '/atlas', label: 'Atlas', icon: 'storage' },
+    { path: '/hermes', label: 'Hermes', icon: 'forum' },
     { path: '/hapa-card-quest', label: 'Card Quest', icon: 'videogame-asset' },
     { path: '/prototypes', label: 'Prototypes', icon: 'build' },
     { path: '/forge', label: "Hapa's Forge", icon: 'whatshot' },
     { path: '/thors-hamma', label: "Thor's Hamma", icon: 'satellite' },
     { path: '/cards', label: 'Card Library', icon: 'photo-library' },
     { path: '/nexus', label: '3D Nexus', icon: 'visibility' },
+    { path: '/formations', label: 'Formations', icon: 'hub' },
+    { path: '/tarot-draw', label: 'Tarot Draw', icon: 'camera-alt' },
     { path: '/wormhole', label: 'Wormhole', icon: 'cloud-download' },
 
     { path: '/wiki', label: 'Wiki', icon: 'library-books' },
@@ -68,22 +87,109 @@ const NAV_ITEMS: NavItemConfig[] = [
     { path: '/operator', label: 'Operator', icon: 'security' },
     { path: '/settings', label: 'Settings', icon: 'settings' },
     { path: '/admin', label: 'Admin', icon: 'security' },
+    { path: '/healing', label: 'Media Healing', icon: 'healing' },
     { path: '/pets', label: 'Sanctuary', icon: 'pets' },
     { path: '/camp', label: 'Camp Refactor', icon: 'school' },
     { path: '/pipeline', label: 'Hell Week', icon: 'satellite' },
+    { path: '/skill-card-forge', label: 'Skill Forge', icon: 'auto-fix-high' },
     { path: '/flow', label: 'Flow Forger', icon: 'call-split' },
 ];
 
 const SystemClock = () => {
     const [time, setTime] = React.useState(new Date());
+
     React.useEffect(() => {
-        const timer = setInterval(() => setTime(new Date()), 1000);
-        return () => clearInterval(timer);
+        let interval: number | undefined;
+        const syncClock = () => setTime(new Date());
+        const untilNextMinute = 60_000 - (Date.now() % 60_000);
+        const timeout = window.setTimeout(() => {
+            syncClock();
+            interval = window.setInterval(syncClock, 60_000);
+        }, untilNextMinute);
+
+        return () => {
+            window.clearTimeout(timeout);
+            if (interval !== undefined) window.clearInterval(interval);
+        };
     }, []);
+
+    const clockLabel = time.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
+
     return (
-        <div className="font-mono text-sm text-astro-primary tracking-widest flex items-center gap-2 border-l border-gray-700 pl-4">
-            <rux-icon icon="access-time" size="extra-small" className="text-astro-primary/70"></rux-icon>
-            {time.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' })}
+        <time className="hapa-runtime-header__clock" dateTime={time.toISOString()} title="Local system time">
+            <Clock3 size={15} aria-hidden="true" />
+            {clockLabel}
+        </time>
+    );
+};
+
+type HeaderReadoutState = 'live' | 'standby' | 'unavailable';
+
+const HeaderStatusChip: React.FC<{
+    label: string;
+    detail: string;
+    state: HeaderReadoutState;
+    title: string;
+}> = ({ label, detail, state, title }) => (
+    <output
+        className="hapa-runtime-header__readout"
+        data-state={state}
+        data-header-readout={label}
+        aria-label={`${label}: ${detail}`}
+        title={title}
+    >
+        <span className="hapa-runtime-header__readout-dot" aria-hidden="true" />
+        <span>{label}</span>
+        <span className="hapa-runtime-header__readout-detail">{detail}</span>
+    </output>
+);
+
+const LiveCardHeaderControls: React.FC<{ navigationLocked: boolean; opacity: number }> = ({ navigationLocked, opacity }) => {
+    const liveCards = useLiveCards();
+    const webcamActive = !!liveCards.webcamStream || liveCards.webcamStatus === 'live' || liveCards.webcamStatus === 'requesting';
+    const phoneActive = liveCards.phoneEnabled || !!liveCards.phoneBridgeInfo || !!liveCards.phoneStream || liveCards.phoneStatus === 'requesting';
+
+    return (
+        <div
+            className="hapa-runtime-header__trailing transition-opacity"
+            style={{
+                opacity: navigationLocked ? opacity : 1,
+                pointerEvents: navigationLocked ? 'none' : 'auto',
+                transitionDuration: 'var(--hapa-anim-ms)',
+            }}
+            data-live-card-header-controls="true"
+            data-header-zone="live-cards"
+            aria-label="Live card controls"
+        >
+            <button
+                type="button"
+                onClick={() => liveCards.summonWebcamCard()}
+                disabled={navigationLocked}
+                title={webcamActive ? 'Show Webcam Card' : 'Start Webcam Card'}
+                aria-label={webcamActive ? 'Show webcam card' : 'Start webcam card'}
+                data-live-card-header-button="webcam"
+                data-state={webcamActive ? 'live' : 'standby'}
+                data-kind="webcam"
+                className="hapa-runtime-header__button"
+            >
+                <Video size={15} aria-hidden="true" />
+                CAM
+            </button>
+
+            <button
+                type="button"
+                onClick={() => liveCards.summonPhoneCard()}
+                disabled={navigationLocked}
+                title={phoneActive ? 'Show Phone Card' : 'Start Phone Card bridge'}
+                aria-label={phoneActive ? 'Show phone card' : 'Start phone card bridge'}
+                data-live-card-header-button="phone"
+                data-state={phoneActive ? 'live' : 'standby'}
+                data-kind="phone"
+                className="hapa-runtime-header__button"
+            >
+                <Smartphone size={15} aria-hidden="true" />
+                PHONE
+            </button>
         </div>
     );
 };
@@ -150,7 +256,23 @@ const Layout: React.FC = () => {
     const wormholeActivity = useWormholeActivity();
     const [isMuted, setIsMuted] = React.useState(getMuteState());
     const { registerSnapZone, unregisterSnapZone, items: overlayItems, removeItem, selectedItemId } = useDragCanvas();
-    const [menuStacks, setMenuStacks] = React.useState<Record<string, any[]>>({});
+    const { addCard: addCardToHand } = useHand();
+    const [menuStacks, setMenuStacks] = React.useState<Record<string, any[]>>(() => {
+        try {
+            const parsed = JSON.parse(localStorage.getItem(MENU_STACKS_KEY) || '{}');
+            if (!parsed || typeof parsed !== 'object') return {};
+            return Object.fromEntries(Object.entries(parsed).map(([path, entries]) => {
+                const seen = new Set<string>();
+                const safe = (Array.isArray(entries) ? entries : []).filter((entry: any) => {
+                    const key = String(entry?.id || entry?.cardId || '');
+                    if (!key || seen.has(key)) return false;
+                    seen.add(key);
+                    return true;
+                });
+                return [path, safe];
+            }));
+        } catch { return {}; }
+    });
     const [hopeBurstKey, setHopeBurstKey] = React.useState(0);
     const bottomDockRef = React.useRef<HTMLDivElement | null>(null);
     const wormholeBusy = wormholeActivity.busy;
@@ -162,6 +284,10 @@ const Layout: React.FC = () => {
     const showLocationTargets = !navigationLocked;
     const hasShootableSelected = !!selectedItemId || overlayItems.length === 1;
     const nonEssentialOpacity = navigationLocked ? 0.45 : uiModeState.panelOpacity;
+
+    React.useEffect(() => {
+        localStorage.setItem(MENU_STACKS_KEY, JSON.stringify(menuStacks));
+    }, [menuStacks]);
 
     React.useEffect(() => {
         setUiModeForRoute(location.pathname);
@@ -337,14 +463,54 @@ const Layout: React.FC = () => {
             attachedAt: Date.now(),
         };
 
+        const existingStack = Array.isArray(menuStacks[to]) ? menuStacks[to] : [];
+        if (existingStack.some((existing: any) => String(existing.id) === String(entry.id) || String(existing.cardId) === String(entry.cardId))) {
+            return { accepted: false as const, code: 'duplicate' as const, reason: `${entry.name || entry.cardId} is already attached to this menu item.` };
+        }
         setMenuStacks((prev) => {
             const stack = Array.isArray(prev[to]) ? prev[to] : [];
+            if (stack.some((existing: any) => String(existing.id) === String(entry.id) || String(existing.cardId) === String(entry.cardId))) {
+                return prev;
+            }
             return {
                 ...prev,
                 [to]: [entry, ...stack],
             };
         });
-    }, [getBestThumbnail]);
+        return { accepted: true as const, message: `${entry.name || entry.cardId} attached to ${to}.` };
+    }, [getBestThumbnail, menuStacks]);
+
+    const mutateMenuStack = React.useCallback((to: string, mutate: (stack: any[]) => any[]) => {
+        setMenuStacks((prev) => ({ ...prev, [to]: mutate(Array.isArray(prev[to]) ? prev[to] : []) }));
+    }, []);
+
+    const detachMenuEntry = React.useCallback((to: string, id: string) => {
+        mutateMenuStack(to, (stack) => stack.filter((entry) => String(entry.id) !== String(id)));
+    }, [mutateMenuStack]);
+
+    const returnMenuEntryToHand = React.useCallback((to: string, entry: any) => {
+        const accepted = addCardToHand({
+            cardId: entry.cardId || entry.id,
+            name: entry.name || entry.cardId || entry.id,
+            thumbnail: entry.thumbnail,
+            mediaKind: entry.mediaKind,
+            createdAt: entry.createdAt,
+        });
+        if (accepted) detachMenuEntry(to, entry.id);
+        else window.dispatchEvent(new CustomEvent('hapa.overlayCard.dropResult', { detail: { accepted: false, code: 'full', reason: 'Hand is full. The menu attachment was preserved.' } }));
+    }, [addCardToHand, detachMenuEntry]);
+
+    const moveMenuEntry = React.useCallback((to: string, id: string, direction: -1 | 1) => {
+        mutateMenuStack(to, (stack) => {
+            const from = stack.findIndex((entry) => String(entry.id) === String(id));
+            const target = Math.max(0, Math.min(stack.length - 1, from + direction));
+            if (from < 0 || from === target) return stack;
+            const next = [...stack];
+            const [entry] = next.splice(from, 1);
+            next.splice(target, 0, entry);
+            return next;
+        });
+    }, [mutateMenuStack]);
 
     const shootSelectedToLocation = React.useCallback((to: string, targetRect: DOMRect) => {
         const id = selectedItemId || (overlayItems.length === 1 ? overlayItems[0]?.id : null);
@@ -365,21 +531,23 @@ const Layout: React.FC = () => {
 
         const bestThumb = getBestThumbnail(item?.data);
         createFlyingCardClone(bestThumb || undefined, startX, startY, targetX, targetY, () => {
-            handleAttachToLocation(to, item);
-            removeItem(item.id);
+            const result = handleAttachToLocation(to, item);
+            if (result.accepted) removeItem(item.id);
+            else window.dispatchEvent(new CustomEvent('hapa.overlayCard.dropResult', { detail: { id: item.id, ...result } }));
         });
 
         return true;
     }, [getBestThumbnail, handleAttachToLocation, overlayItems, removeItem, selectedItemId]);
 
-    const [userAvatar, setUserAvatar] = React.useState<string | null>(null);
+    const [userProfile, setUserProfile] = React.useState<{ displayName?: string; avatarUrl?: string } | null>(null);
 
     const loadProfile = async () => {
-        if (window.electronAPI?.getProfile) {
+        if (!window.electronAPI?.getProfile) return;
+        try {
             const profile = await window.electronAPI.getProfile();
-            if (profile?.avatarUrl) {
-                setUserAvatar(profile.avatarUrl);
-            }
+            setUserProfile(profile || null);
+        } catch (error) {
+            console.warn('[Layout] Unable to load operator profile', error);
         }
     };
 
@@ -394,6 +562,14 @@ const Layout: React.FC = () => {
         const newState = toggleMute();
         setIsMuted(newState);
     };
+
+    const operatorName = userProfile?.displayName?.trim() || 'Operator';
+    const operatorInitials = operatorName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((part) => part[0]?.toUpperCase())
+        .join('') || 'OP';
 
     const triggerHope = React.useCallback(() => {
         setHopeBurstKey(Date.now());
@@ -546,7 +722,7 @@ const Layout: React.FC = () => {
 
     return (
         <div
-            className="flex h-screen bg-gray-900 text-white font-sans overflow-hidden"
+            className="flex h-full min-h-0 bg-gray-900 text-white font-sans overflow-hidden"
             data-ui-mode={uiMode}
             style={shellStyle}
         >
@@ -608,6 +784,10 @@ const Layout: React.FC = () => {
                             unregisterSnapZone={unregisterSnapZone}
                             onAttachToLocation={handleAttachToLocation}
                             onShootSelectedToLocation={shootSelectedToLocation}
+                            onDetach={detachMenuEntry}
+                            onReturnToHand={returnMenuEntryToHand}
+                            onMove={moveMenuEntry}
+                            onClear={(to) => mutateMenuStack(to, () => [])}
                             hasShootableSelected={hasShootableSelected}
                             navigationLocked={navigationLocked}
                         />
@@ -621,127 +801,152 @@ const Layout: React.FC = () => {
 
             {/* Main content area */}
             <main className="flex-1 overflow-hidden flex flex-col min-w-0 bg-gray-900">
-        <rux-global-status-bar appname="Hapa AI" className="border-b border-gray-800/50">
-            <div className="flex items-center w-full gap-4 px-4">
-                {/* Pet Portal - mini pet habitat */}
-                <div
-                    className="flex-shrink-0 transition-opacity"
-                    style={{
-                        opacity: navigationLocked ? nonEssentialOpacity : 1,
-                        pointerEvents: navigationLocked ? 'none' : 'auto',
-                        transitionDuration: 'var(--hapa-anim-ms)',
-                    }}
-                >
-                    <PetPortal />
-                </div>
-
-                <button
-                    onClick={() => {
-                        // Respect panelLocking when in forge mode
-                        if (navigationLocked) {
-                            console.log('Navigation locked in forge mode');
-                            return;
-                        }
-                        navHistory.goBack();
-                    }}
-                    disabled={!navHistory.canGoBack || navigationLocked}
-                    className={`group flex items-center gap-2 px-3 py-1.5 rounded-md font-mono text-[10px] uppercase tracking-widest transition-all ${
-                        navHistory.canGoBack && !navigationLocked
-                            ? 'text-cyan-300 border border-cyan-500/30 bg-gray-900/70 hover:bg-gray-800 hover:border-cyan-400/50 hover:shadow-[0_0_10px_rgba(34,211,238,0.3)]'
-                            : 'text-gray-700 border border-gray-800 bg-gray-900/30 cursor-not-allowed'
-                    }`}
-                    title={
-                        navigationLocked
-                            ? 'Navigation locked in forge mode'
-                            : navHistory.canGoBack ? 'Back (Alt+←)' : 'Back'
-                    }
-                >
-                    <rux-icon icon="chevron-left" size="extra-small" className={navHistory.canGoBack && !navigationLocked ? 'text-cyan-300' : 'text-gray-700'}></rux-icon>
-                    BACK
-                </button>
-
-                {navigationLocked && (
-                    <button
-                        onClick={() => {
-                            setUiMode('browse');
-                            navHistory.goBackOr('/cards');
+        <header data-hapa-app-header="true">
+          <div className="hapa-runtime-header" role="group" aria-label="Hapa operator controls">
+            <div className="hapa-runtime-header__primary">
+                <div className="hapa-runtime-header__leading" data-header-zone="navigation">
+                    <div
+                        className="hapa-runtime-header__pet transition-opacity"
+                        data-header-zone="phamiliar"
+                        style={{
+                            opacity: navigationLocked ? nonEssentialOpacity : 1,
+                            pointerEvents: navigationLocked ? 'none' : 'auto',
+                            transitionDuration: 'var(--hapa-anim-ms)',
                         }}
-                        className="group flex items-center gap-2 px-3 py-1.5 rounded-md font-mono text-[10px] uppercase tracking-widest transition-all text-amber-200 border border-amber-500/30 bg-gray-900/70 hover:bg-gray-800 hover:border-amber-400/50 hover:shadow-[0_0_10px_rgba(251,191,36,0.25)]"
-                        title="Exit Forge"
                     >
-                        <rux-icon icon="exit-to-app" size="extra-small" className="text-amber-200"></rux-icon>
-                        EXIT FORGE
-                    </button>
-                )}
+                        <PetPortal />
+                    </div>
 
-                {/* The Hand - Card Dock (next to Pet) */}
-                <div
-                    className="flex-shrink-0 transition-opacity"
-                    style={{
-                        opacity: navigationLocked ? nonEssentialOpacity : 1,
-                        pointerEvents: navigationLocked ? 'none' : 'auto',
-                        transitionDuration: 'var(--hapa-anim-ms)',
-                    }}
+                    <button
+                        type="button"
+                        onClick={() => {
+                            if (navigationLocked) return;
+                            navHistory.goBack();
+                        }}
+                        disabled={!navHistory.canGoBack || navigationLocked}
+                        className="hapa-runtime-header__button"
+                        title={
+                            navigationLocked
+                                ? 'Navigation locked in forge mode'
+                                : navHistory.canGoBack ? 'Back (Alt+←)' : 'Back'
+                        }
+                        aria-label="Go back"
+                    >
+                        <ArrowLeft size={15} aria-hidden="true" />
+                        <span data-label>Back</span>
+                    </button>
+
+                    {navigationLocked && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setUiMode('browse');
+                                navHistory.goBackOr('/cards');
+                            }}
+                            className="hapa-runtime-header__button"
+                            data-intent="warning"
+                            title="Exit Forge"
+                            aria-label="Exit Forge"
+                        >
+                            <LogOut size={15} aria-hidden="true" />
+                            <span data-label>Exit Forge</span>
+                        </button>
+                    )}
+                </div>
+
+                <section
+                    className="hapa-runtime-header__hand transition-opacity"
+                    data-header-zone="hand"
+                    aria-label="Active Hand"
                 >
-                    <CardHand />
-                </div>
+                    <DevProtoHeaderHand />
+                </section>
 
-                {/* Spacer */}
-                <div className="flex-1 flex items-center justify-center">
-                    <UiModeSwitcher compact />
-                </div>
+                <div className="hapa-runtime-header__trailing">
+                    <LiveCardHeaderControls navigationLocked={navigationLocked} opacity={nonEssentialOpacity} />
 
-                {/* System Metrics */}
-                <div className="hidden md:flex items-center gap-4 text-[10px] font-mono text-gray-400">
-                    <div className="flex items-center gap-1.5" title="Network Status">
-                        <span className="w-1.5 h-1.5 rounded-full bg-gray-600"></span>
-                        <span className="tracking-wider">NET:UNKNOWN</span>
-                    </div>
-                    <div className="flex items-center gap-1.5" title="Wormhole Activity">
-                        <span
-                            className={`w-1.5 h-1.5 rounded-full ${wormholeBusy
-                                ? 'bg-emerald-400 animate-pulse shadow-[0_0_4px_rgba(16,185,129,0.7)]'
-                                : 'bg-gray-600'
-                                }`}
-                        ></span>
-                        <span className="tracking-wider">{wormholeLabel}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5" title="System Status">
-                        <span className="w-1.5 h-1.5 rounded-full bg-gray-600"></span>
-                        <span className="tracking-wider">SYS:UNKNOWN</span>
-                    </div>
-                    <div className="flex items-center gap-1.5" title="Memory Usage">
-                        <rux-icon icon="memory" size="extra-small" className="text-gray-500"></rux-icon>
-                        <span className="tracking-wider">MEM:—</span>
-                    </div>
-                    <button
-                        onClick={handleMuteToggle}
-                        className="flex items-center gap-1.5 hover:text-white transition-colors"
-                        title={isMuted ? "Unmute Audio" : "Mute Audio"}
+                    <Link
+                        to="/profile"
+                        data-profile-ingress="true"
+                        data-header-zone="account"
+                        className="hapa-runtime-header__profile"
+                        aria-label={`Open operator profile for ${operatorName}`}
+                        title={`Operator profile — ${operatorName}`}
                     >
-                        <rux-icon
-                            key={isMuted ? 'mute' : 'vol'}
-                            icon={isMuted ? "volume-mute" : "volume-up"}
-                            size="extra-small"
-                            className={`transition-colors ${isMuted ? 'text-gray-600' : 'text-astro-primary'}`}
-                        ></rux-icon>
-                    </button>
-                    <button
-                        onClick={() => window.electronAPI?.toggleDevTools()}
-                        className="flex items-center gap-1.5 hover:text-white transition-colors"
-                        title="Toggle Developer Tools"
-                    >
-                        <rux-icon icon="bug-report" size="extra-small" className="text-gray-500 hover:text-astro-primary"></rux-icon>
-                    </button>
-                </div>
-
-                <SystemClock />
-
-                <div className="flex items-center gap-3 border-l border-gray-700 pl-4">
-                    {/* right-side controls placeholder */}
+                        <span className="hapa-runtime-header__profile-face" aria-hidden="true">
+                            {userProfile?.avatarUrl ? (
+                                <img src={userProfile.avatarUrl} alt="" />
+                            ) : operatorInitials !== 'OP' ? (
+                                operatorInitials
+                            ) : (
+                                <UserRound size={18} />
+                            )}
+                        </span>
+                    </Link>
                 </div>
             </div>
-        </rux-global-status-bar>
+
+            <div className="hapa-runtime-header__secondary">
+                <section className="hapa-runtime-header__mode" data-header-zone="mode" aria-label="Operator mode">
+                    <span className="hapa-runtime-header__zone-label">Mode</span>
+                    <UiModeSwitcher compact={false} />
+                </section>
+
+                <section className="hapa-runtime-header__telemetry" data-header-zone="telemetry" aria-label="Runtime readouts">
+                    <HeaderStatusChip
+                        state="unavailable"
+                        label="NET"
+                        detail="N/A"
+                        title="Network telemetry is not connected"
+                    />
+                    <HeaderStatusChip
+                        state={wormholeBusy ? 'live' : 'standby'}
+                        label="WH"
+                        detail={wormholeLabel.replace(/^WH:/, '')}
+                        title="Wormhole activity"
+                    />
+                    <HeaderStatusChip
+                        state="unavailable"
+                        label="SYS"
+                        detail="N/A"
+                        title="System telemetry is not connected"
+                    />
+                    <HeaderStatusChip
+                        state="unavailable"
+                        label="MEM"
+                        detail="N/A"
+                        title="Memory telemetry is not connected"
+                    />
+                </section>
+
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={!isMuted}
+                    aria-label={isMuted ? 'Enable interface sound' : 'Disable interface sound'}
+                    onClick={handleMuteToggle}
+                    className="hapa-runtime-header__button"
+                    title={isMuted ? 'Enable interface sound' : 'Disable interface sound'}
+                >
+                    {isMuted ? <VolumeX size={15} aria-hidden="true" /> : <Volume2 size={15} aria-hidden="true" />}
+                    <span data-label>{isMuted ? 'Sound off' : 'Sound on'}</span>
+                </button>
+
+                <button
+                    type="button"
+                    onClick={() => window.electronAPI?.toggleDevTools()}
+                    className="hapa-runtime-header__button"
+                    title="Toggle developer tools"
+                    aria-label="Toggle developer tools"
+                >
+                    <Bug size={15} aria-hidden="true" />
+                    <span data-label>Dev</span>
+                </button>
+
+                <SystemClock />
+            </div>
+          </div>
+        </header>
 
         <div className="flex-1 relative overflow-auto pb-32">
             <Outlet />
@@ -833,6 +1038,10 @@ interface SidebarNavItemProps {
     unregisterSnapZone: (id: string) => void;
     onAttachToLocation: (to: string, item: any) => void;
     onShootSelectedToLocation: (to: string, targetRect: DOMRect) => boolean;
+    onDetach: (to: string, id: string) => void;
+    onReturnToHand: (to: string, entry: any) => void;
+    onMove: (to: string, id: string, direction: -1 | 1) => void;
+    onClear: (to: string) => void;
     hasShootableSelected: boolean;
     navigationLocked?: boolean;
 }
@@ -848,6 +1057,10 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
     unregisterSnapZone,
     onAttachToLocation,
     onShootSelectedToLocation,
+    onDetach,
+    onReturnToHand,
+    onMove,
+    onClear,
     hasShootableSelected,
     navigationLocked,
 }) => {
@@ -870,6 +1083,11 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
         return () => clearTimeout(timer);
     }, []);
     const isExperimental = to === '/prototypes';
+    const maybePrefetchRoute = React.useCallback(() => {
+        if (to === '/nexus') {
+            void prefetchNexusRoute('nav-hover');
+        }
+    }, [to]);
     const experimentalClass = isExperimental
         ? (active
             ? 'bg-red-900/30 text-red-100 border border-red-500/60 shadow-[0_0_12px_rgba(239,68,68,0.4)] animate-pulse'
@@ -886,7 +1104,7 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
     const topIsVideo = !!topThumb && (topThumb.toLowerCase().endsWith('.mp4') || topThumb.toLowerCase().endsWith('.webm') || topThumb.toLowerCase().endsWith('.mov') || topThumb.toLowerCase().endsWith('.m4v') || topThumb.toLowerCase().endsWith('.avi'));
 
     React.useEffect(() => {
-        const el = containerRef.current;
+        const el = padRef.current;
         const id = `menu-location:${to}`;
         if (!el || navigationLocked || !showLocationTargets) {
             unregisterSnapZone(id);
@@ -898,7 +1116,7 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
             registerSnapZone({
                 id,
                 rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-                threshold: 90,
+                threshold: 32,
                 onSnap: (item: any) => onAttachToLocation(to, item),
             });
         };
@@ -926,9 +1144,11 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
         <div
             ref={containerRef}
             className={`mx-3 flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-all duration-200 group relative ${experimentalClass}`}
+            onMouseEnter={maybePrefetchRoute}
         >
             <Link
                 to={to}
+                onFocus={maybePrefetchRoute}
                 onClick={(e) => {
                     if (!navigationLocked) return;
                     e.preventDefault();
@@ -1022,7 +1242,7 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
                 )}
 
                 {stackCount > 0 && (
-                    <div className="absolute right-16 top-1/2 -translate-y-1/2 hidden group-hover:block pointer-events-none">
+                    <div className="absolute right-16 top-1/2 -translate-y-1/2 hidden group-hover:block focus-within:block pointer-events-auto z-50">
                         <div className="w-64 rounded-xl bg-gray-950/92 border border-red-500/30 shadow-[0_0_30px_rgba(239,68,68,0.18)] backdrop-blur-sm p-2">
                             <div className="text-[10px] font-bold uppercase tracking-widest text-red-200 px-1">{label} Stack</div>
                             <div className="mt-2 space-y-1 max-h-56 overflow-hidden">
@@ -1041,6 +1261,12 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
                                             <div className="text-[10px] text-gray-200 truncate">{c.name || c.cardId}</div>
                                             <div className="text-[9px] text-gray-500 font-mono truncate">#{idx + 1}</div>
                                         </div>
+                                        <div className="ml-auto flex items-center gap-1">
+                                            <button type="button" onClick={() => onMove(to, c.id, -1)} disabled={idx === 0} aria-label={`Move ${c.name || c.cardId} up`} className="px-1 text-gray-400 hover:text-white disabled:opacity-25">↑</button>
+                                            <button type="button" onClick={() => onMove(to, c.id, 1)} disabled={idx === stackCount - 1} aria-label={`Move ${c.name || c.cardId} down`} className="px-1 text-gray-400 hover:text-white disabled:opacity-25">↓</button>
+                                            <button type="button" onClick={() => onReturnToHand(to, c)} aria-label={`Return ${c.name || c.cardId} to Hand`} title="Return to Hand" className="px-1 text-cyan-300 hover:text-cyan-100">H</button>
+                                            <button type="button" onClick={() => onDetach(to, c.id)} aria-label={`Detach ${c.name || c.cardId}`} title="Detach (card remains in Library)" className="px-1 text-red-300 hover:text-red-100">×</button>
+                                        </div>
                                     </div>
                                 ))}
                                 {stackCount > 8 && (
@@ -1048,6 +1274,7 @@ const SidebarNavItem: React.FC<SidebarNavItemProps> = ({
                                 )}
                             </div>
                             <div className="mt-2 text-[9px] text-gray-500 font-mono px-1">Priority: top → bottom</div>
+                            <button type="button" onClick={() => onClear(to)} className="mt-2 w-full rounded border border-red-500/30 px-2 py-1 text-[9px] font-mono uppercase tracking-wider text-red-200 hover:bg-red-950/40">Clear attachments</button>
                         </div>
                     </div>
                 )}

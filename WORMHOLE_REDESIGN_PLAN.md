@@ -1,7 +1,7 @@
 # Wormhole Redesign Plan: "The Data Forge"
 
 ## Objective
-Transform the Wormhole ingestion interface into a "cool", futuristic, and highly functional "Data Forge" using Astro UXDS principles. The goal is to make data ingestion feel like a sci-fi operation—uploading data into a sovereign memory core.
+Transform the Wormhole ingestion interface into a "cool", futuristic, and highly functional "Data Forge" using Hapa Neoblade principles. The goal is to make data ingestion feel like a sci-fi operation—uploading data into a sovereign memory core.
 
 ## Design Concept: "Cyber-Industrial Data Forge"
 *   **Aesthetic**: Dark, sleek, "Heads-Up Display" (HUD) feel.
@@ -23,7 +23,7 @@ The page will be divided into three main zones:
     *   **Live Feed**: A list of recent ingests presented as "Data Cards" or a "Log Stream".
     *   **Action Hub**: Quick actions (Summarize, Transcribe) directly on the cards.
 
-## Component Selection (Astro UXDS)
+## Component Selection (Hapa Neoblade)
 *   **Containers**: `rux-card` with custom CSS for glassmorphism/transparency.
 *   **Inputs**: `rux-input`, `rux-select`, `rux-checkbox`.
 *   **Buttons**: `rux-button` (Secondary for actions, Primary for "Ingest").

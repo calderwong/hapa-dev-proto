@@ -9,7 +9,7 @@
 - Improve `formatStack` to aggressively hunt for context: check `text`, `content`, `description`, `tags`, `extractedText` (OCR), and even `name`.
 - If a card is an image without text, pass "Image: [filename] - [tags]" to give the model *something*.
 
-## 2. UI/UX Modernization (ASTROS)
+## 2. UI/UX Modernization (Hapa Neoblade)
 **Goal:** Eliminate native OS alerts (`alert()`) and replace them with an immersive, sci-fi notification system.
 **Plan:**
 - **Create `ToastContext`**: Global state management for notifications.

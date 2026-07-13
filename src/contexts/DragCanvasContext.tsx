@@ -1,4 +1,8 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import { TarotDrawOverlayLiveCard } from '../components/tarot-draw/TarotDrawOverlayLiveCard';
+import { TAROT_DRAW_LIVE_CARD_TYPE } from '../utils/tarotLiveCards';
+import type { PlacementCommitResult } from '../placement/contracts';
+import { clampOverlayPosition } from '../placement/contracts';
 
 export interface DragItem {
   id: string;
@@ -21,7 +25,8 @@ export interface SnapZone {
   id: string;
   rect: { left: number; top: number; width: number; height: number }; // standard object, not DOMRect instance
   threshold: number; // distance in px to trigger snap
-  onSnap: (item: DragItem) => void;
+  onSnap: (item: DragItem) => PlacementCommitResult | Promise<PlacementCommitResult>;
+  preview?: (item: DragItem) => PlacementCommitResult;
 }
 
 export type OverlayFormationMode = 'free' | 'fan' | 'line' | 'stack' | 'arc' | 'ring' | 'square' | 'rect';
@@ -85,7 +90,9 @@ interface DragCanvasContextType {
   items: DragItem[];
   spawnItem: (item: DragItem) => void;
   removeItem: (id: string) => void;
+  undoLastRemoval: () => boolean;
   updateItemPosition: (id: string, tx: number, ty: number) => void;
+  recoverAllItems: () => void;
   registerSnapZone: (zone: SnapZone) => void;
   unregisterSnapZone: (id: string) => void;
   snapZones: SnapZone[];
@@ -141,6 +148,7 @@ const PersistedCardRenderer: React.FC<{ data: any }> = ({ data }) => {
 };
 
 function rendererForType(type: string): React.ComponentType<{ data: any }> {
+  if (type === TAROT_DRAW_LIVE_CARD_TYPE) return TarotDrawOverlayLiveCard as React.ComponentType<{ data: any }>;
   if (type === 'HAND_CARD') return PersistedCardRenderer;
   if (type === 'LIBRARY_CARD') return PersistedCardRenderer;
   return PersistedCardRenderer;
@@ -156,6 +164,30 @@ function minimizeData(type: string, data: any) {
       mediaKind: data.mediaKind,
       createdAt: data.createdAt,
       tier: data.tier,
+      source: data.source,
+      kind: data.kind,
+      title: data.title,
+      subtitle: data.subtitle,
+      status: data.status,
+      accent: data.accent,
+      secondary: data.secondary,
+      zone: data.zone,
+    };
+  }
+  if (type === TAROT_DRAW_LIVE_CARD_TYPE) {
+    return {
+      id: data.id,
+      cardId: data.cardId,
+      source: data.source,
+      mediaKind: data.mediaKind,
+      kind: data.kind,
+      title: data.title,
+      subtitle: data.subtitle,
+      name: data.name,
+      status: data.status,
+      accent: data.accent,
+      secondary: data.secondary,
+      zone: data.zone,
     };
   }
   return data;
@@ -174,6 +206,7 @@ export const DragCanvasProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [anchored, setAnchored] = useState<string[]>([]);
 
   const didHydrateRef = useRef(false);
+  const lastRemovedItemRef = useRef<DragItem | null>(null);
 
   const spawnItem = useCallback((item: DragItem) => {
     setItems(prev => {
@@ -198,7 +231,11 @@ export const DragCanvasProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   }, []);
 
   const removeItem = useCallback((id: string) => {
-    setItems(prev => prev.filter(i => i.id !== id));
+    setItems(prev => {
+      const removed = prev.find((item) => item.id === id);
+      if (removed) lastRemovedItemRef.current = removed;
+      return prev.filter(i => i.id !== id);
+    });
     setSelectedItemId(prev => (prev === id ? null : prev));
     setZOffsets(prev => {
       if (!(id in prev)) return prev;
@@ -215,8 +252,45 @@ export const DragCanvasProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setAnchored((prev) => prev.filter((x) => x !== id));
   }, []);
 
+  const undoLastRemoval = useCallback(() => {
+    const item = lastRemovedItemRef.current;
+    if (!item) return false;
+    setItems((prev) => prev.some((entry) => entry.id === item.id) ? prev : [...prev, item]);
+    lastRemovedItemRef.current = null;
+    return true;
+  }, []);
+
   const updateItemPosition = useCallback((id: string, tx: number, ty: number) => {
     setItems(prev => prev.map(i => (i.id === id ? ({ ...i, tx, ty }) : i)));
+  }, []);
+
+  const recoverAllItems = useCallback(() => {
+    setItems((prev) => prev.map((item, index) => {
+      const fallback = { x: 32 + (index % 6) * 92, y: 96 + Math.floor(index / 6) * 128 };
+      const clamped = clampOverlayPosition(
+        { x: item.homeTx ?? item.tx ?? fallback.x, y: item.homeTy ?? item.ty ?? fallback.y },
+        { width: item.initialRect.width, height: item.initialRect.height },
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      return { ...item, tx: clamped.x, ty: clamped.y, homeTx: clamped.x, homeTy: clamped.y };
+    }));
+    setHudDock({ left: [], right: [] });
+    setAnchored([]);
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => {
+      setItems((prev) => prev.map((item) => {
+        const clamped = clampOverlayPosition(
+          { x: item.tx ?? 0, y: item.ty ?? 0 },
+          { width: item.initialRect.width, height: item.initialRect.height },
+          { width: window.innerWidth, height: window.innerHeight },
+        );
+        return clamped.x === item.tx && clamped.y === item.ty ? item : { ...item, tx: clamped.x, ty: clamped.y };
+      }));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
   }, []);
 
   const registerSnapZone = useCallback((zone: SnapZone) => {
@@ -250,8 +324,13 @@ export const DragCanvasProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             // Older persisted state used (rect.left/top + tx/ty) as a two-part position.
             // New state uses tx/ty as absolute viewport space; rect.left/top is always 0.
             const rect = new DOMRect(0, 0, p.rect.width, p.rect.height);
-            const txAbs = (p.tx ?? 0) + (p.rect?.left ?? 0);
-            const tyAbs = (p.ty ?? 0) + (p.rect?.top ?? 0);
+            const restored = clampOverlayPosition(
+              { x: (p.tx ?? 0) + (p.rect?.left ?? 0), y: (p.ty ?? 0) + (p.rect?.top ?? 0) },
+              { width: p.rect.width, height: p.rect.height },
+              { width: window.innerWidth, height: window.innerHeight },
+            );
+            const txAbs = restored.x;
+            const tyAbs = restored.y;
             return {
               id: p.id,
               type: p.type,
@@ -334,7 +413,9 @@ export const DragCanvasProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         items,
         spawnItem,
         removeItem,
+        undoLastRemoval,
         updateItemPosition,
+        recoverAllItems,
         registerSnapZone,
         unregisterSnapZone,
         snapZones,

@@ -31,6 +31,7 @@ import {
   createHapaLtxImageLoopJob,
   HAPA_LTX_ERNIE_TURBO_MODEL,
   HAPA_LTX_MEDIUM_VIDEO_MODEL,
+  ensureHapaLtxNodeRunning,
 } from './hapa-ltx-node-client';
 import {
   generateOpenRouterVeo31LoopVideo,
@@ -43,7 +44,12 @@ import {
   hapaMediaNodeEnqueueImage,
   waitForHapaMediaNodeTask,
   type HapaMediaImageGenerationRequest,
+  ensureHapaMediaNodeRunning,
 } from './hapa-media-node-client';
+import { renderGenerationPromptTemplate, resolveGenerationTemplate } from './generation-templates';
+import { pipelineExecutionContextSummary, scopedPipelinePrompt, validatePipelineExecutionContext, type PipelineExecutionContext } from './pipeline-execution-context';
+import { appendExecutionTelemetryEvent, type PipelineExecutionEventKind } from './execution-telemetry';
+import { consumePendingHellWeekContext } from './hell-week-run-context';
 
 const store: any = new Store();
 
@@ -241,7 +247,7 @@ const DEFAULT_PIPELINE_SETTINGS: PipelineSettings = {
   thorModel: 'fast-llm',  // Default to Fast LLM
   thorThrottleMs: 2000,
   mediaThrottleMs: 3000,
-  imageProvider: 'hapa-ltx',
+  imageProvider: 'hapa-media',
   videoLoopProvider: 'hapa-ltx',
   openAIImageModel: 'gpt-image-2',
   localLlmModel: MTPLX_MODEL_DEFAULT,
@@ -283,7 +289,19 @@ const normalizePipelineSettings = (stored: Partial<PipelineSettings> | undefined
 // Get/Save pipeline settings
 export function getPipelineSettings(): PipelineSettings {
   const stored = store.get(PIPELINE_SETTINGS_KEY) as Partial<PipelineSettings> | undefined;
-  return normalizePipelineSettings(stored);
+  const next = normalizePipelineSettings(stored);
+  const imageTemplate = resolveGenerationTemplate('hell-week', 'image');
+  const videoTemplate = resolveGenerationTemplate('hell-week', 'video');
+  if (['hapa-ltx', 'openai-image', 'hapa-media'].includes(imageTemplate.node)) {
+    next.imageProvider = imageTemplate.node as HellWeekImageProvider;
+  }
+  if (['hapa-ltx', 'sora-2', 'sora-2-pro', 'xai-grok-imagine', 'openrouter-veo-3.1', 'hapa-ltx-and-sora-2'].includes(videoTemplate.node)) {
+    next.videoLoopProvider = videoTemplate.node as HellWeekVideoLoopProvider;
+  }
+  if (next.imageProvider === 'openai-image' && imageTemplate.model) {
+    next.openAIImageModel = imageTemplate.model;
+  }
+  return next;
 }
 
 export function savePipelineSettings(settings: Partial<PipelineSettings>): void {
@@ -311,6 +329,8 @@ interface PipelineState {
   // Card Set (created on completion)
   createdSetId?: string;
   createdSetName?: string;
+  executionContext?: ReturnType<typeof pipelineExecutionContextSummary>;
+  executionEvents?: Array<{ id: string; kind: PipelineExecutionEventKind; at: string; stage?: string; model?: string; outputRefs?: string[]; error?: string }>;
 }
 
 class PipelineManager {
@@ -318,6 +338,29 @@ class PipelineManager {
   private currentFilePath: string = '';
   private rawText: string = '';
   private emitTimer: NodeJS.Timeout | null = null;
+  private executionContext: PipelineExecutionContext | undefined;
+  private executionEventCounter = 0;
+
+  private emitExecutionEvent(kind: PipelineExecutionEventKind, details: { stage?: 'leo' | 'thor' | 'media' | 'conviction'; model?: string; tool?: string; inputRefs?: string[]; outputRefs?: string[]; error?: string; latencyMs?: number; costUsd?: number } = {}) {
+    if (!this.state.runId) return;
+    const at = new Date().toISOString();
+    const id = `${this.state.runId}:${++this.executionEventCounter}:${kind}`;
+    const event = {
+      schema: 'hapa.execution-event.v1' as const,
+      id,
+      runId: this.state.runId,
+      bindingId: this.executionContext?.binding?.id || 'process-defaults',
+      contextSnapshotId: this.executionContext?.snapshotId || `${this.state.runId}:defaults`,
+      kind,
+      at,
+      traceId: this.executionContext?.traceId || this.state.runId,
+      sourceRevisions: this.executionContext?.sourceRevisions,
+      ...details,
+    };
+    try { appendExecutionTelemetryEvent(app.getPath('userData'), event); } catch (error) { console.warn('[Pipeline] execution telemetry append failed', error); }
+    const summary = { id, kind, at, stage: details.stage, model: details.model, outputRefs: details.outputRefs, error: details.error };
+    this.updateState({ executionEvents: [...(this.state.executionEvents ?? []), summary].slice(-50) });
+  }
 
   private getDefaultGeminiImageModel(): string {
     try {
@@ -505,7 +548,11 @@ class PipelineManager {
       ? videoPrompt.trim()
       : 'subtle cinematic camera drift, breathing interface light, soft particle motion, seamless ambient loop';
     const sourceIntent = imagePrompt ? ` Source image intent: ${imagePrompt}` : '';
-    return `Create a seamless 4-second looping animation for ${label}. The provided image is both the required first frame and last frame, so the motion must return to the exact starting composition. ${baseMotion}. Keep the central card art stable and readable; use cyclic, gentle motion only, no cuts, no scene changes, no fast camera moves, and no end-frame drift.${sourceIntent}`.slice(0, 950);
+    return `${`Create a seamless 4-second looping animation for ${label}. The provided image is both the required first frame and last frame, so the motion must return to the exact starting composition. ${baseMotion}. Keep the central card art stable and readable; use cyclic, gentle motion only, no cuts, no scene changes, no fast camera moves, and no end-frame drift.${sourceIntent}`.slice(0, 950)}${scopedPipelinePrompt(this.executionContext, 'media')}`;
+  }
+
+  private scopedMediaPrompt(prompt: string): string {
+    return `${prompt}${scopedPipelinePrompt(this.executionContext, 'media')}`;
   }
 
   private async createLocalHapaImageForCard(options: {
@@ -518,7 +565,9 @@ class PipelineManager {
     await fs.promises.mkdir(options.outputDir, { recursive: true });
     this.log(`[Local Media] ERNIE Turbo image: ${options.cardName || options.cardId}`);
 
-    const imageJob = await createHapaLtxErnieTurboImageJob(options.prompt, {
+    await ensureHapaLtxNodeRunning();
+
+    const imageJob = await createHapaLtxErnieTurboImageJob(this.scopedMediaPrompt(options.prompt), {
       width: 1024,
       height: 1024,
       tags: ['hell-week', 'image'],
@@ -578,7 +627,7 @@ class PipelineManager {
       },
       body: JSON.stringify({
         model: options.model,
-        prompt: options.prompt,
+        prompt: this.scopedMediaPrompt(options.prompt),
         size: '1024x1024',
       }),
     });
@@ -616,19 +665,21 @@ class PipelineManager {
     fileStem: string;
   }): Promise<{ imagePath: string; model: string }> {
     await fs.promises.mkdir(options.outputDir, { recursive: true });
-    this.log(`[Hapa Media] Z-Image Turbo: ${options.cardName || options.cardId}`);
+    this.log(`[Hapa Media] Flux.2 Klein 9B: ${options.cardName || options.cardId}`);
+
+    await ensureHapaMediaNodeRunning();
 
     const baseUrl = getHapaMediaNodeBaseUrl();
     const token = getHapaMediaNodeToken();
     const payload: HapaMediaImageGenerationRequest = {
       mode: 'txt2img',
-      prompt: options.prompt,
-      model: 'z-image-turbo',
+      prompt: this.scopedMediaPrompt(options.prompt),
+      model: 'flux2-klein-9b',
       width: 1024,
       height: 1024,
-      steps: 4,
+      steps: 8,
       quantize: 8,
-      guidance: 1.5,
+      guidance: 1.0,
       low_ram: false,
     };
 
@@ -654,15 +705,15 @@ class PipelineManager {
     await fs.promises.writeFile(imagePath, download.buffer);
 
     const imageProvenance = createModelProvenance(
-      'Z-Image Turbo',
+      'Flux.2 Klein 9B',
       'Hapa Media Node',
-      'z-image-turbo',
+      'flux2-klein-9b',
       enqueue.task_id,
     );
     await cardManager.updateCardWithImage(options.cardId, imagePath, imageProvenance);
 
     this.log(`[Hapa Media] image saved: ${imagePath}`);
-    return { imagePath, model: 'z-image-turbo' };
+    return { imagePath, model: 'flux2-klein-9b' };
   }
 
   private async createImageForCardWithProvider(options: {
@@ -678,7 +729,7 @@ class PipelineManager {
       const result = await this.createOpenAIImageForCard({
         cardId: options.cardId,
         cardName: options.cardName,
-        prompt: options.prompt,
+        prompt: this.scopedMediaPrompt(options.prompt),
         outputDir: options.outputDir,
         fileStem: options.fileStem,
         model: options.openAIImageModel,
@@ -690,7 +741,7 @@ class PipelineManager {
       const result = await this.createHapaMediaImageForCard({
         cardId: options.cardId,
         cardName: options.cardName,
-        prompt: options.prompt,
+        prompt: this.scopedMediaPrompt(options.prompt),
         outputDir: options.outputDir,
         fileStem: options.fileStem,
       });
@@ -700,7 +751,7 @@ class PipelineManager {
     const result = await this.createLocalHapaImageForCard({
       cardId: options.cardId,
       cardName: options.cardName,
-      prompt: options.prompt,
+      prompt: this.scopedMediaPrompt(options.prompt),
       outputDir: options.outputDir,
       fileStem: options.fileStem,
     });
@@ -719,6 +770,8 @@ class PipelineManager {
     await fs.promises.mkdir(options.outputDir, { recursive: true });
     const loopPrompt = this.buildLocalLoopPrompt(options.cardName, options.imagePrompt, options.videoPrompt);
     this.log(`[Local Media] LTX 2.3 loop: ${options.cardName || options.cardId}`);
+
+    await ensureHapaLtxNodeRunning();
 
     const videoJob = await createHapaLtxImageLoopJob({
       sourceImage: options.sourceImagePath,
@@ -1082,14 +1135,14 @@ class PipelineManager {
     });
   }
 
-  public async startPipeline(filePath: string) {
+  public async startPipeline(filePath: string, executionContext?: unknown) {
     try {
+      const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const queuedContext = executionContext == null ? await consumePendingHellWeekContext(app.getPath('userData'), runId) : undefined;
+      this.executionContext = validatePipelineExecutionContext(executionContext ?? queuedContext);
       this.currentFilePath = filePath;
       this.log(`Starting pipeline for: ${filePath}`);
       const pipelineSettings = getPipelineSettings();
-
-      // Generate new run ID
-      const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       // Create parent artifact record
       const parentArtifact: ParentArtifact = {
@@ -1122,31 +1175,37 @@ class PipelineManager {
         hellWeekCards: [],
         parentArtifact,
         leoContext: undefined,
+        executionContext: pipelineExecutionContextSummary(this.executionContext),
+        executionEvents: [],
       });
+      this.executionEventCounter = 0;
+      this.emitExecutionEvent('started', { inputRefs: [parentArtifact.id] });
 
       // 1. Read File
       this.rawText = await fs.promises.readFile(filePath, 'utf-8');
       this.log(`File read successfully. Length: ${this.rawText.length} characters.`);
       this.log(`Run ID: ${runId}`);
+      this.log(this.executionContext?.binding ? `Responsibility: ${this.executionContext.principal?.label || this.executionContext.principal?.entityId} via ${this.executionContext.binding.id} (${this.executionContext.snapshotId})` : 'Responsibility: Hell Week defaults');
 
       // 2. Leo Analysis
       await this.runLeoStep(this.rawText);
 
     } catch (error: any) {
+      this.emitExecutionEvent('failed', { error: error.message });
       this.log(`CRITICAL ERROR: ${error.message}`);
       this.updateState({ currentStep: 'ERROR: ' + error.message });
     }
   }
 
   // Alternative entry point when file content is provided directly (e.g., from drag-drop without file.path)
-  public async startPipelineWithContent(fileName: string, content: string) {
+  public async startPipelineWithContent(fileName: string, content: string, executionContext?: unknown) {
     try {
+      const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const queuedContext = executionContext == null ? await consumePendingHellWeekContext(app.getPath('userData'), runId) : undefined;
+      this.executionContext = validatePipelineExecutionContext(executionContext ?? queuedContext);
       this.currentFilePath = fileName; // Use filename as identifier
       this.log(`Starting pipeline with content from: ${fileName}`);
       const pipelineSettings = getPipelineSettings();
-
-      // Generate new run ID
-      const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
       // Create parent artifact record
       const parentArtifact: ParentArtifact = {
@@ -1179,17 +1238,23 @@ class PipelineManager {
         hellWeekCards: [],
         parentArtifact,
         leoContext: undefined,
+        executionContext: pipelineExecutionContextSummary(this.executionContext),
+        executionEvents: [],
       });
+      this.executionEventCounter = 0;
+      this.emitExecutionEvent('started', { inputRefs: [parentArtifact.id] });
 
       // Content already provided, no need to read file
       this.rawText = content;
       this.log(`Content received. Length: ${this.rawText.length} characters.`);
       this.log(`Run ID: ${runId}`);
+      this.log(this.executionContext?.binding ? `Responsibility: ${this.executionContext.principal?.label || this.executionContext.principal?.entityId} via ${this.executionContext.binding.id} (${this.executionContext.snapshotId})` : 'Responsibility: Hell Week defaults');
 
       // Leo Analysis
       await this.runLeoStep(this.rawText);
 
     } catch (error: any) {
+      this.emitExecutionEvent('failed', { error: error.message });
       this.log(`CRITICAL ERROR: ${error.message}`);
       this.updateState({
         status: 'ERROR',
@@ -1568,6 +1633,7 @@ class PipelineManager {
 
     const prompt = `
       You are "Leo" 🐕, the Retrieval & Context Phamiliar for the Hapa Protocol.
+      ${scopedPipelinePrompt(this.executionContext, 'leo')}
       Your task is to review the following Artifact and produce a high-level summary and context object.
 
       INSTRUCTIONS:
@@ -1667,6 +1733,7 @@ class PipelineManager {
     }
 
     this.log(`Leo finished thinking. Model: ${leoProvenance.modelName} via ${leoProvenance.provider}`);
+    this.emitExecutionEvent('model', { stage: 'leo', model: `${leoProvenance.provider}/${leoProvenance.modelName}` });
 
     // Debug preview: helps diagnose provider formatting changes (code fences, leading "json", etc.)
     // Keep it small to avoid log bloat / exposing full artifacts.
@@ -1788,6 +1855,7 @@ class PipelineManager {
 
       const pipelineSettings = getPipelineSettings();
       const useLocalMtplx = pipelineSettings.llmProvider === 'local-mtplx-qwen36';
+      this.emitExecutionEvent('model', { stage: 'thor', model: this.executionContext?.model || pipelineSettings.thorModel });
       const useOpenAI = !useLocalMtplx && this.isOpenAIConfigured();
       const useVertex = !useLocalMtplx && !useOpenAI && isVertexAIConfigured();
 
@@ -1874,42 +1942,15 @@ class PipelineManager {
 
           const chunkPrimary = buildArtifactSnippet(chunk, 12000);
 
-          const basePrompt = `
-            You are "Thor" 🐈, the Truth-Seeker and Forge Master.
-            Your task is to extract a sovereign "Card" from the PRIMARY TEXT CHUNK below.
-
-            PRIMARY TEXT CHUNK (index ${i + 1}/${this.state.chunks.length}):
-            ${chunkPrimary}
-
-            LEO CONTEXT (secondary):
-            ${JSON.stringify(leoContextLite, null, 2)}
-
-            PRIOR CARDS (avoid repeating their lore/skills; must be meaningfully distinct):
-            ${priorDigests || '(none)'}
-
-            INSTRUCTIONS:
-            1. The card MUST be specific to the PRIMARY TEXT CHUNK. Do not generalize across the whole artifact.
-            2. If the chunk is thin, focus on a small but real detail rather than repeating earlier cards.
-            3. Lore and skills must not be reused from prior cards.
-            4. Design a visual prompt for this card ("base_image").
-            5. Design a video loop prompt ("video_loop") for a seamless, cyclic animation where the generated card image can be used as both the first frame and last frame. Favor subtle repeating motion and avoid cuts, scene changes, fast camera moves, text distortion, or anything that would prevent a clean loop.
-
-            OUTPUT JSON SCHEMA:
-            {
-              "chunk_id": "${i}",
-              "truth_analysis": {"facts": ["string"], "desires": ["string"]},
-              "card_data": {
-                "name": "Card Title",
-                "lore": "Flavor text...",
-                "skills": [{"name": "string", "description": "string", "type": "Passive/Active"}],
-                "stats": {"level": 1, "type": "Concept/Entity/Rule"}
-              },
-              "media_prompts": {
-                "base_image": "Visual description for image generation",
-                "video_loop": "Motion description for video loop"
-              }
-            }
-          `;
+          const thorTemplate = resolveGenerationTemplate('hell-week', 'image', 'hell-week-thor-media-authoring');
+          const basePrompt = `${renderGenerationPromptTemplate(thorTemplate.promptTemplate, {
+            chunkIndex: i + 1,
+            chunkCount: this.state.chunks.length,
+            chunkId: i,
+            context: chunkPrimary,
+            leoContext: JSON.stringify(leoContextLite, null, 2),
+            priorCards: priorDigests || '(none)',
+          })}${scopedPipelinePrompt(this.executionContext, 'thor')}`;
 
           try {
               let jsonText = '';
@@ -2033,6 +2074,7 @@ class PipelineManager {
   private async runThorMediaGeneration() {
       const mediaSettings = getPipelineSettings();
       this.updateState({ status: 'THOR_MEDIA_GENERATING', currentStep: 'Thor: Forging Image + Loops...', progress: 70 });
+      this.emitExecutionEvent('tool', { stage: 'media', tool: 'media.generate' });
       this.log(`Waiting for media queue to finish (llm=${mediaSettings.llmProvider}, image=${mediaSettings.imageProvider}, loop=${mediaSettings.videoLoopProvider}).`);
 
       const startedAt = Date.now();
@@ -2450,6 +2492,8 @@ class PipelineManager {
           createdSetId: setCardId,
           createdSetName: setName,
       });
+      this.emitExecutionEvent('output', { stage: 'conviction', outputRefs: [setCardId, ...cardIds].map((id) => `card:${id}`) });
+      this.emitExecutionEvent('completed', { stage: 'conviction', outputRefs: [`set:${setCardId}`] });
   }
 
   /**
@@ -2604,12 +2648,13 @@ export const pipelineManager = new PipelineManager();
 export function initPipeline(mainWindow: BrowserWindow) {
   pipelineManager.setWindow(mainWindow);
 
-  ipcMain.handle('pipeline:start', async (_, filePath) => {
-    return pipelineManager.startPipeline(filePath);
+  ipcMain.handle('pipeline:start', async (_, payload) => {
+    const filePath = typeof payload === 'string' ? payload : payload?.filePath;
+    return pipelineManager.startPipeline(filePath, typeof payload === 'string' ? undefined : payload?.executionContext);
   });
 
-  ipcMain.handle('pipeline:start-with-content', async (_, { fileName, content }) => {
-    return pipelineManager.startPipelineWithContent(fileName, content);
+  ipcMain.handle('pipeline:start-with-content', async (_, { fileName, content, executionContext }) => {
+    return pipelineManager.startPipelineWithContent(fileName, content, executionContext);
   });
 
   ipcMain.handle('pipeline:advance', async () => {

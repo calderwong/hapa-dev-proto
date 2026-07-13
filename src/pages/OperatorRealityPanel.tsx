@@ -28,6 +28,7 @@ type RealitySnapshot = {
         hasMore: boolean;
         totalLength: number;
     };
+    cardLibraryOps?: any;
     ui?: {
         cardLibrary?: any;
     };
@@ -116,7 +117,8 @@ const OperatorRealityPanel: React.FC = () => {
             const getPersistenceStats = api.getPersistenceStats;
             const nexusIndexPage = api.nexusIndexPage;
             const getDiagnosticsSnapshot = api.getDiagnosticsSnapshot;
-            const [systemStats, persistenceStats, paging, diagnostics] = await Promise.all([
+            const cardLibraryOpsSnapshot = api.cardLibraryOpsSnapshot;
+            const [systemStats, persistenceStats, paging, diagnostics, cardLibraryOps] = await Promise.all([
                 callWithTimeout(getSystemStats ? () => getSystemStats() : null, timeoutMs),
                 callWithTimeout(getPersistenceStats ? () => getPersistenceStats() : null, timeoutMs),
                 callWithTimeout(
@@ -126,6 +128,7 @@ const OperatorRealityPanel: React.FC = () => {
                     timeoutMs,
                 ),
                 callWithTimeout(getDiagnosticsSnapshot ? () => getDiagnosticsSnapshot() : null, timeoutMs),
+                callWithTimeout(cardLibraryOpsSnapshot ? () => cardLibraryOpsSnapshot() : null, timeoutMs),
             ]);
 
             const w: any = window as any;
@@ -163,6 +166,7 @@ const OperatorRealityPanel: React.FC = () => {
                               totalLength: typeof paging.totalLength === 'number' ? paging.totalLength : 0,
                           }
                         : undefined,
+                cardLibraryOps: cardLibraryOps || undefined,
                 ui,
             };
 
@@ -268,6 +272,7 @@ const OperatorRealityPanel: React.FC = () => {
     const diagCardLibrary = snapshot?.diagnostics && typeof snapshot.diagnostics === 'object' ? snapshot.diagnostics.cardLibrary : null;
     const diagSqlite = diagCardLibrary && typeof diagCardLibrary === 'object' ? diagCardLibrary.sqlite : null;
     const diagPaging = diagCardLibrary && typeof diagCardLibrary === 'object' ? diagCardLibrary.paging : null;
+    const cardLibraryOps = snapshot?.cardLibraryOps;
 
     return (
         <PageContainer title="Operator Reality Panel" icon="security">
@@ -341,6 +346,86 @@ const OperatorRealityPanel: React.FC = () => {
                                 <div className="text-xs font-mono text-gray-400 break-all">reason: {safeString(diagPaging?.reason)}</div>
                             </div>
                         </div>
+                    </div>
+                </rux-card>
+
+                <rux-card>
+                    <div className="p-6 space-y-4">
+                        <div className="flex items-center justify-between gap-4">
+                            <div className="text-sm text-gray-300">Card Library Operations</div>
+                            <div className="text-xs font-mono text-gray-500">{safeString(cardLibraryOps?.generatedAt)}</div>
+                        </div>
+
+                        {cardLibraryOps ? (
+                            <div className="space-y-4">
+                                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                                    <div className="bg-black/30 border border-gray-800 rounded p-3">
+                                        <div className="text-[10px] text-gray-500 uppercase tracking-widest">Backend</div>
+                                        <div className="mt-1 text-xs font-mono text-gray-300">{safeString(cardLibraryOps.backend?.searchBackend)}</div>
+                                        <div className="text-xs font-mono text-gray-500">{safeString(cardLibraryOps.backend?.cacheState)}</div>
+                                    </div>
+                                    <div className="bg-black/30 border border-gray-800 rounded p-3">
+                                        <div className="text-[10px] text-gray-500 uppercase tracking-widest">Projection</div>
+                                        <div className="mt-1 text-xs font-mono text-gray-300">{cardLibraryOps.projection?.caughtUp ? 'Caught up' : 'Catching up'}</div>
+                                        <div className="text-xs font-mono text-gray-500">{safeString(cardLibraryOps.projection?.checkpoint)} / {safeString(cardLibraryOps.projection?.hypercoreLength)}</div>
+                                    </div>
+                                    <div className="bg-black/30 border border-gray-800 rounded p-3">
+                                        <div className="text-[10px] text-gray-500 uppercase tracking-widest">Overwind</div>
+                                        <div className="mt-1 text-xs font-mono text-gray-300">{cardLibraryOps.backend?.overwindAvailable ? 'Available' : 'Fallback'}</div>
+                                        <div className="text-xs font-mono text-gray-500">ES {String(!!cardLibraryOps.backend?.elasticsearchReachable)} / Redis {String(!!cardLibraryOps.backend?.redisReachable)}</div>
+                                    </div>
+                                    <div className="bg-black/30 border border-gray-800 rounded p-3">
+                                        <div className="text-[10px] text-gray-500 uppercase tracking-widest">Performance</div>
+                                        <div className="mt-1 text-xs font-mono text-gray-300">{cardLibraryOps.performance?.ok ? 'Passing' : 'No report / failing'}</div>
+                                        <div className="text-xs font-mono text-gray-500">{safeString(cardLibraryOps.performance?.generatedAt)}</div>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className="bg-black/30 border border-gray-800 rounded p-4 space-y-2">
+                                        <div className="text-xs text-gray-500 uppercase tracking-widest">Master Import</div>
+                                        <div className="text-xs font-mono text-gray-400">recorded: {String(!!cardLibraryOps.import?.recorded)}</div>
+                                        <div className="text-xs font-mono text-gray-400 break-all">digest: {safeString(cardLibraryOps.import?.artifactDigest)}</div>
+                                        <div className="text-xs font-mono text-gray-400 break-all">artifact: {safeString(cardLibraryOps.import?.artifactPath)}</div>
+                                    </div>
+                                    <div className="bg-black/30 border border-gray-800 rounded p-4 space-y-2">
+                                        <div className="text-xs text-gray-500 uppercase tracking-widest">Runbook Commands</div>
+                                        {(cardLibraryOps.runbookCommands || []).slice(0, 5).map((item: any) => (
+                                            <div key={item.label} className="text-xs">
+                                                <span className="text-gray-400">{item.label}: </span>
+                                                <span className="font-mono text-cyan-300">{item.command}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                {Array.isArray(cardLibraryOps.performance?.scenarios) && cardLibraryOps.performance.scenarios.length > 0 && (
+                                    <div className="bg-black/30 border border-gray-800 rounded p-4 space-y-2">
+                                        <div className="text-xs text-gray-500 uppercase tracking-widest">Latest Budget Scenarios</div>
+                                        {cardLibraryOps.performance.scenarios.map((scenario: any) => (
+                                            <div key={`${scenario.rowCount}:${scenario.backend}`} className="grid grid-cols-2 md:grid-cols-5 gap-2 text-xs font-mono text-gray-400">
+                                                <div>{safeString(scenario.rowCount)} rows</div>
+                                                <div>{scenario.pass ? 'pass' : 'fail'}</div>
+                                                <div>load {Math.round(scenario.initialUsableLoadMs || 0)}ms</div>
+                                                <div>p95 {Math.round(scenario.warmQueryP95Ms || 0)}ms</div>
+                                                <div>facets {Math.round(scenario.facetCountsMs || 0)}ms</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+
+                                <div className="bg-black/30 border border-gray-800 rounded p-4">
+                                    <div className="text-xs text-gray-500 uppercase tracking-widest mb-2">Source Truth Order</div>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                        {(cardLibraryOps.sourceTruthOrder || []).map((item: string, i: number) => (
+                                            <div key={item} className="text-xs font-mono text-gray-400">{i + 1}. {item}</div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="text-xs font-mono text-gray-500">cardLibraryOpsSnapshot not available</div>
+                        )}
                     </div>
                 </rux-card>
 

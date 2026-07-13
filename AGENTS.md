@@ -1,5 +1,15 @@
 # Hapa Dev Proto Agent Guide
 
+Universal Hapa Card Plane v1 is released. Preserve Dev Proto/Atlas authoring ownership and durable origin outboxes; normal subscriber reads use Overwind at `8788`, while Hypercore/SQLite fallback must remain bounded and visibly `local-stale`.
+
+For Hand, Overcard, Formation, Attachment, Responsibility, runtime-context, or cross-app work, read `docs/UNIVERSAL_OVERCARD_CONSUMER.md` and `docs/OVERCARD_COMPATIBILITY_SHIMS.md`. Dev Proto is a reference consumer; add shared behavior only in `/Users/calderwong/Desktop/hapa-overcard`.
+
+**Ecosystem orientation:** If this is a primary landing point, first orient via the Hapa front door for the full constellation, quickstart, and maps:
+
+- `$HAPA_DESKTOP_ROOT/hapa/README.md`
+- `docs/NEW_AGENT_QUICKSTART.md`
+- `docs/ECOSYSTEM_ARCHITECTURE.md` + `docs/GLOSSARY.md`
+
 ## Node Role
 
 `hapa-dev-proto` is the Hapa AG operator workbench: an Electron/React desktop app for chat, cards, Wormhole processing, wiki browsing, local AI, local media flows, P2P Hypercore experiments, debug automation, and the nested Forge Studio workbench.
@@ -15,7 +25,7 @@
 ## Safe Edit Boundaries
 
 - Do not commit provider keys, Firebase config values, `.env`, local settings stores, generated cards, Hypercore storage, local media, model downloads, packaged apps, `dist*` outputs, or source data exports.
-- Keep the Debug API opt-in, loopback-bound, read-only, and token-gated.
+- Keep the Debug API opt-in, loopback-bound, token-gated, and narrowly scoped. POST routes must be documented, validated, and append-only or confirmation-gated.
 - Preserve card IDs, rates/provenance metadata, Wormhole lineage, and P2P log identity when moving data into vault manifests.
 - Treat this repo as a workbench with many experiments; do not claim a subfeature is production-ready unless the current script/test proves it.
 - Avoid broad cleanup of dirty generated build outputs without explicit review because the repo currently has substantial local changes.
@@ -24,8 +34,25 @@
 
 - Reads chat prompts, media attachments, card libraries, provider settings, local model paths, Hypercore core names, and wiki/card data.
 - Produces card/wiki artifacts, Wormhole summaries, local settings, debug snapshots, Hypercore logs, generated media records, and operator UI state.
-- Related nodes: `hapa`, `hapa_second_brain`, Hapa wiki, `hapa-anvil-node`, `hapa-lance-node`, `hapa-telemetry-node`, `hapa-keys-node`, and Overwatch operations.
+- Related nodes: `hapa`, `hapa_second_brain`, Hapa wiki, `hapa-anvil-node`, `hapa-lance-node`, `hapa-telemetry-node`, `hapa-keys-node`, `hapa-music-video-director` (timeline matching/director), and Overwatch operations.
 - Durable app data and heavy generated media belong in `hapa-vault`; source and docs belong in the Git publication spine.
+
+## Completion Commit Protocol
+
+- A source or documentation task is not complete until its scoped changes have passed the required verification and are recorded in a focused commit.
+- Before committing, inspect `git status` and the staged diff. Stage only intended source, documentation, tests, and approved fixtures; never sweep unrelated or pre-existing work into the commit.
+- Never commit credentials, runtime state, local databases or logs, generated media or build outputs, private source payloads, or workstation-specific paths.
+- Use a commit message that names the completed capability and verification. Preserve the repository's configured identity and never rewrite global Git identity.
+- A commit does not authorize a push, merge, deployment, or other external side effect. Those actions still require operator authorization.
+- If verification fails or a safe focused commit cannot be created, the task is not done: leave the affected work uncommitted and report the blocker explicitly.
+
+## Hermes Work Surface
+
+- `/hermes` is the local Hermes Work Surface for human chat with Hermes Agent profiles.
+- The Electron harness lives in `electron/hermes-harness.ts` and uses the non-Pinokio runtime under `/Users/calderwong/.hermes/hermes-agent`.
+- Hermes profile calls run with the Hapa-dev-proto repo as cwd so `AGENTS.md`, README, docs, and `hapa-node.json` are boot context.
+- Image/file attachments are persisted under Electron userData and passed to Hermes by absolute path; the first image is also sent through Hermes `chat --image`.
+- See `docs/HERMES_WORK_SURFACE.md` before changing the harness contract.
 
 ## Verification
 

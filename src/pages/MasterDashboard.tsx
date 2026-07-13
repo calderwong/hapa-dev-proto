@@ -259,7 +259,17 @@ const MasterDashboard: React.FC = () => {
         return nodes.filter((node) => {
             if (category !== 'All' && node.category !== category) return false;
             if (!text) return true;
-            return [node.label, node.category, node.description, node.id, node.baseUrl, node.route]
+            return [
+                node.label,
+                node.category,
+                node.description,
+                node.id,
+                node.baseUrl,
+                node.route,
+                node.protocol?.standard,
+                node.board?.projectId,
+                ...(node.links || []).map((link) => link.label),
+            ]
                 .filter(Boolean)
                 .some((value) => String(value).toLowerCase().includes(text));
         });
@@ -505,7 +515,7 @@ const MasterDashboard: React.FC = () => {
                                             Spawn
                                         </button>
                                     )}
-                                    {(selected?.uiUrl || selected?.baseUrl) && (
+                                    {(selected?.uiUrl || selected?.baseUrl || selected?.repoPath) && (
                                         <button
                                             type="button"
                                             onClick={() => openExternal(selected)}
@@ -513,7 +523,7 @@ const MasterDashboard: React.FC = () => {
                                             className="inline-flex h-9 items-center gap-2 border border-gray-700 bg-gray-900 px-3 text-sm text-white hover:border-astro-primary/50 disabled:opacity-50"
                                         >
                                             <rux-icon icon="launch" size="extra-small"></rux-icon>
-                                            Browser
+                                            {selected?.repoPath && !selected?.uiUrl && !selected?.baseUrl ? 'Folder' : 'Browser'}
                                         </button>
                                     )}
                                     <button
@@ -598,6 +608,52 @@ const MasterDashboard: React.FC = () => {
                                     )}
                                 </div>
                             </section>
+
+                            {selected && (selected.protocol || selected.board || selected.links?.length || selected.sourceFiles?.length) && (
+                                <section className={panelClass}>
+                                    <div className="border-b border-gray-800 px-3 py-2 text-xs uppercase text-gray-400">Hapa Bridge</div>
+                                    <div className="space-y-3 p-3">
+                                        {selected.protocol?.standard && (
+                                            <div>
+                                                <div className="text-[10px] uppercase text-gray-500">Protocol</div>
+                                                <div className="break-words font-mono text-xs text-astro-primary">{selected.protocol.standard}</div>
+                                            </div>
+                                        )}
+                                        {selected.protocol?.mcpLoopbackUrl && (
+                                            <div>
+                                                <div className="text-[10px] uppercase text-gray-500">MCP</div>
+                                                <div className="break-words font-mono text-xs text-gray-300">{selected.protocol.mcpLoopbackUrl}</div>
+                                            </div>
+                                        )}
+                                        {selected.board?.projectId && (
+                                            <div>
+                                                <div className="text-[10px] uppercase text-gray-500">Board</div>
+                                                <div className="break-words font-mono text-xs text-gray-300">{selected.board.projectId}</div>
+                                            </div>
+                                        )}
+                                        {!!selected.links?.length && (
+                                            <div className="space-y-2">
+                                                {selected.links.map((link) => (
+                                                    <div key={`${link.label}-${link.href}`} className="border border-gray-800 bg-black/25 px-3 py-2">
+                                                        <div className="text-xs text-white">{link.label}</div>
+                                                        <div className="break-words font-mono text-[11px] text-gray-500">{link.href}</div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                        {!!selected.sourceFiles?.length && (
+                                            <div>
+                                                <div className="text-[10px] uppercase text-gray-500">Source</div>
+                                                <div className="space-y-1">
+                                                    {selected.sourceFiles.slice(0, 4).map((file) => (
+                                                        <div key={file} className="break-words font-mono text-[11px] text-gray-500">{file}</div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                </section>
+                            )}
 
                             <section className={panelClass}>
                                 <div className="border-b border-gray-800 px-3 py-2 text-xs uppercase text-gray-400">Library Health</div>

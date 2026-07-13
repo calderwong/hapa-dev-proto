@@ -1,8 +1,8 @@
 ---
-description: Implementation plan for refactoring the Chat interface and main view with Astro UXDS.
+description: Implementation plan for refactoring the Chat interface and main view with Hapa Neoblade.
 ---
 
-# Chat & Main View Refactor Plan (Astro UXDS)
+# Chat & Main View Refactor Plan (Hapa Neoblade)
 
 ## Objective
 Transform the Hapa Node Chat interface into a professional, "space-system" grade command center. The goal is to reduce cognitive load while increasing functionality, making the app feel like a sturdy, reliable tool for mission-critical AI operations.

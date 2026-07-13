@@ -134,6 +134,7 @@ const CardDetails: React.FC<CardDetailsProps> = ({
         cardName: card.card_data.name,
         imageOrder: 0,
         provider: loopProvider,
+        workflow: 'cms',
       });
 
       setVideoGenStatus('complete');

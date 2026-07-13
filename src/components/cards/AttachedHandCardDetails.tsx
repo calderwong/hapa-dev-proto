@@ -121,7 +121,17 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
     <div
       ref={panelRef}
       className="fixed z-[100010] pointer-events-auto"
-      style={{ left: panelPos.left, top: panelPos.top, width: panelPos.width }}
+      style={{
+        left: panelPos.left,
+        top: panelPos.top,
+        width: panelPos.width,
+        zIndex: 2147483647,
+        isolation: 'isolate',
+      }}
+      data-hand-card-details="attached"
+      data-hand-card-details-card-id={card.cardId}
+      data-hand-card-details-formation={isInFormation ? 'true' : 'false'}
+      data-hand-card-details-camera={pose.cameraMode ? 'true' : 'false'}
     >
       <div className="relative rounded-xl border border-cyan-500/20 bg-gradient-to-b from-gray-950/75 to-gray-950/50 shadow-[0_0_30px_rgba(34,211,238,0.10)] backdrop-blur-md overflow-hidden">
         <div className="absolute inset-0 pointer-events-none">
@@ -138,6 +148,7 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
           <button
             onClick={onClose}
             className="px-2 py-1 rounded-md border border-gray-700/60 bg-gray-900/30 text-[10px] font-bold uppercase tracking-[0.22em] text-gray-300 hover:bg-gray-800/50"
+            data-hand-card-details-action="close"
           >
             Close
           </button>
@@ -160,6 +171,7 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
                 <button
                   onClick={onReturnToHand}
                   className="flex-1 px-2 py-[6px] rounded-lg border border-cyan-500/25 bg-cyan-500/10 text-[10px] font-bold uppercase tracking-[0.22em] text-cyan-100 hover:bg-cyan-500/15"
+                  data-hand-card-details-action="return-hand"
                 >
                   Return Hand
                 </button>
@@ -167,6 +179,7 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
                 <button
                   onClick={() => setConfirmReturnLibrary(true)}
                   className="flex-1 px-2 py-[6px] rounded-lg border border-amber-500/25 bg-amber-500/10 text-[10px] font-bold uppercase tracking-[0.22em] text-amber-100 hover:bg-amber-500/15"
+                  data-hand-card-details-action="return-library"
                 >
                   Return Library
                 </button>
@@ -178,12 +191,14 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
                   <button
                     onClick={() => setConfirmReturnLibrary(false)}
                     className="px-2 py-1 rounded-md border border-gray-700/60 bg-gray-900/30 text-[10px] font-bold uppercase tracking-[0.22em] text-gray-300 hover:bg-gray-800/50"
+                    data-hand-card-details-action="return-library-cancel"
                   >
                     Cancel
                   </button>
                   <button
                     onClick={onReturnToLibrary}
                     className="px-2 py-1 rounded-md border border-amber-400/35 bg-amber-500/15 text-[10px] font-bold uppercase tracking-[0.22em] text-amber-100 hover:bg-amber-500/20"
+                    data-hand-card-details-action="return-library-confirm"
                   >
                     Confirm
                   </button>
@@ -195,6 +210,7 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
                   <button
                     onClick={onLeaveFormation}
                     className="flex-1 px-2 py-[6px] rounded-lg border border-red-500/25 bg-red-500/10 text-[10px] font-bold uppercase tracking-[0.22em] text-red-100 hover:bg-red-500/15"
+                    data-hand-card-details-action="leave-formation"
                   >
                     Leave Formation
                   </button>
@@ -202,6 +218,7 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
                   <button
                     onClick={onEnterFormation}
                     className="flex-1 px-2 py-[6px] rounded-lg border border-blue-500/25 bg-blue-500/10 text-[10px] font-bold uppercase tracking-[0.22em] text-blue-100 hover:bg-blue-500/15"
+                    data-hand-card-details-action="enter-formation"
                   >
                     Enter Formation
                   </button>
@@ -210,6 +227,7 @@ export const AttachedHandCardDetails: React.FC<AttachedHandCardDetailsProps> = (
                 <button
                   onClick={() => setPose({ cameraMode: !pose.cameraMode })}
                   className={`flex-1 px-2 py-[6px] rounded-lg border text-[10px] font-bold uppercase tracking-[0.22em] hover:bg-gray-800/60 ${pose.cameraMode ? 'border-cyan-400/40 bg-cyan-500/10 text-cyan-100' : 'border-gray-700/60 bg-gray-900/30 text-gray-300'}`}
+                  data-hand-card-details-action="toggle-camera"
                 >
                   Camera
                 </button>

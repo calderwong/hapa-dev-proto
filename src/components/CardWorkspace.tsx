@@ -322,8 +322,12 @@ The sprites should show the character in fluid motion (e.g. walking cycle, attac
 
 USER REQUEST: {{USER_PROMPT}}`;
         
-        const promptTemplate = storedSpritePrompt || defaultPromptTemplate;
-        const instructions = promptTemplate.replace('{{USER_PROMPT}}', prompt);
+        const generationSettings = await window.electronAPI.getGenerationTemplateSettings?.().catch(() => undefined);
+        const cmsSpritePrompt = generationSettings?.templates.find((item) => item.id === 'wormhole-sprite-sheet')?.promptTemplate;
+        const promptTemplate = cmsSpritePrompt || storedSpritePrompt || defaultPromptTemplate;
+        const instructions = promptTemplate
+            .replace(/\{\{\s*USER_PROMPT\s*\}\}/g, prompt)
+            .replace(/\{\{\s*context\s*\}\}/g, prompt);
 
         console.log('[Animation] Sending request to Image Gen Pipeline:', instructions);
 
@@ -338,7 +342,8 @@ USER REQUEST: {{USER_PROMPT}}`;
                     image: seedImageBase64,
                     mimeType: seedMimeType
                 },
-                provider: model // 'gemini' or 'local-vision'
+                provider: model, // 'gemini' or 'local-vision'
+                workflow: 'wormhole',
             });
 
             if (!imgResult.success || !imgResult.localPath) {

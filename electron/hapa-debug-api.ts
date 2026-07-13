@@ -1,6 +1,8 @@
 import * as http from 'http';
 import { randomBytes } from 'crypto';
 import type { BrowserWindow } from 'electron';
+import { DEFAULT_OVERWATCH_PROJECT_ID, appendOverwatchBoardEvent, getOverwatchBoardWritebackStatus, resolveOverwatchKanbanRoot } from './overwatch-board.ts';
+import { controlHellWeekBinding, readHellWeekRunInbox, stageHellWeekRunContext } from './hell-week-run-context.ts';
 
 export type HapaDebugApiHandle = {
   port: number;
@@ -11,6 +13,7 @@ export type HapaDebugApiHandle = {
 
 type StartHapaDebugApiOptions = {
   getMainWindow: () => BrowserWindow | null;
+  getUserDataPath?: () => string;
   port?: number;
   token?: string;
 };
@@ -32,8 +35,77 @@ const getBearerToken = (req: http.IncomingMessage): string | null => {
   return match ? match[1]?.trim() || null : null;
 };
 
+const DEBUG_IPC_INVOKE_ALLOWLIST = new Set([
+  'getSystemStats',
+  'getPersistenceStats',
+  'p2pGetLength',
+  'p2pCoreStatus',
+  'nexusIndexPage',
+  'cardLibraryBackendStatus',
+  'cardLibraryMasterLedgerImport',
+  'cardLibraryOpsSnapshot',
+  'cardLibrarySearch',
+  'cardRatesSummary',
+  'cardRatesLedger',
+]);
+
+const DEBUG_SECRET_KEY_PARTS = [
+  'apikey',
+  'token',
+  'secret',
+  'password',
+  'credential',
+  'authorization',
+  'privatekey',
+  'clientsecret',
+  'accesstoken',
+  'refreshtoken',
+  'firebaseconfig',
+  'serviceaccount',
+];
+
+const isSecretLikeDebugKey = (key: string): boolean => {
+  const normalized = String(key || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return DEBUG_SECRET_KEY_PARTS.some((part) => normalized.includes(part));
+};
+
+const redactDebugApiString = (value: string): string => {
+  const redacted = value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted-api-key]')
+    .replace(/\bsk-[A-Za-z0-9_-]{20,}\b/g, '[redacted-api-key]')
+    .replace(/([?&](?:key|token|access_token|auth)=)[^&\s"']+/gi, '$1[redacted]')
+    .replace(/data:[^;,]+;base64,[A-Za-z0-9+/=]+/gi, 'data:[redacted-base64]')
+    .replace(/[A-Za-z0-9+/=]{800,}/g, '[redacted-large-payload]');
+
+  if (redacted.length > 4000) {
+    return `[redacted-large-string:${redacted.length}]`;
+  }
+  return redacted;
+};
+
+export const redactDebugApiValue = (value: any, depth = 0, seen = new WeakSet<object>()): any => {
+  if (value === null || typeof value === 'undefined') return value;
+  if (typeof value === 'string') return redactDebugApiString(value);
+  if (typeof value !== 'object') return value;
+  if (depth > 8) return '[redacted-depth-limit]';
+
+  if (seen.has(value)) return '[redacted-circular]';
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactDebugApiValue(item, depth + 1, seen));
+  }
+
+  const out: Record<string, any> = {};
+  for (const [key, item] of Object.entries(value)) {
+    out[key] = isSecretLikeDebugKey(key) ? '[redacted]' : redactDebugApiValue(item, depth + 1, seen);
+  }
+  return out;
+};
+
 const sendJson = (res: http.ServerResponse, status: number, payload: any) => {
-  const body = JSON.stringify(payload ?? null);
+  const body = JSON.stringify(redactDebugApiValue(payload ?? null));
   res.statusCode = status;
   res.setHeader('content-type', 'application/json; charset=utf-8');
   res.setHeader('cache-control', 'no-store');
@@ -279,6 +351,7 @@ const evalInRenderer = async (win: BrowserWindow | null, script: string, timeout
 };
 
 export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Promise<HapaDebugApiHandle> {
+  const userDataPath = () => options.getUserDataPath?.() || process.cwd();
   const token =
     typeof options.token === 'string' && options.token.trim().length > 0
       ? options.token.trim()
@@ -296,9 +369,11 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const method = (req.method || 'GET').toUpperCase();
 
-    const isInvokePost = method === 'POST' && url.pathname === '/v1/ipc/invoke';
+    const isAllowedPost =
+      method === 'POST' &&
+      (url.pathname === '/v1/ipc/invoke' || url.pathname === '/v1/overwatch/board-events' || url.pathname === '/v1/formations/state' || url.pathname === '/v1/hell-week/run-context' || url.pathname === '/v1/hell-week/binding-control');
 
-    if (method !== 'GET' && !isInvokePost) {
+    if (method !== 'GET' && !isAllowedPost) {
       sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
       return;
     }
@@ -340,11 +415,149 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
             path: '/v1/ipc/invoke',
             method: 'POST',
             denyPrefixes: ['on'],
+            allowlist: Array.from(DEBUG_IPC_INVOKE_ALLOWLIST).sort(),
             maxBodyBytes: 262144,
             maxArgs: 8,
           },
+          cardLibraryBackendStatus: {
+            path: '/v1/ipc/card-library-backend-status',
+            method: 'GET',
+            timeoutMs: 4000,
+          },
+          cardLibraryMasterLedgerImport: {
+            path: '/v1/ipc/card-library-master-ledger-import',
+            method: 'GET',
+            defaultDryRun: true,
+            timeoutMs: 30000,
+          },
+          cardLibraryOpsSnapshot: {
+            path: '/v1/ipc/card-library-ops-snapshot',
+            method: 'GET',
+            timeoutMs: 4000,
+          },
+          cardLibrarySearch: {
+            path: '/v1/ipc/card-library-search',
+            method: 'GET',
+            timeoutMs: 4000,
+          },
+          overwatchBoardWriteback: {
+            path: '/v1/overwatch/board-events',
+            statusPath: '/v1/overwatch/board-status',
+            method: 'POST',
+            appendOnly: true,
+            maxBodyBytes: 131072,
+            projectId: DEFAULT_OVERWATCH_PROJECT_ID,
+          },
+          formations: {
+            statePath: '/v1/formations/state',
+            capabilitiesPath: '/v1/formations/capabilities',
+            methods: ['GET', 'POST'],
+            canonical: true,
+            maxBodyBytes: 5242880,
+          },
+          hellWeekRunContext: {
+            path: '/v1/hell-week/run-context',
+            bindingControlPath: '/v1/hell-week/binding-control',
+            methods: ['GET', 'POST'],
+            canonicalRuntimeContext: true,
+            consumeOnNextRun: true,
+          },
         },
       });
+      return;
+    }
+
+    if (url.pathname === '/v1/overwatch/board-status') {
+      const projectId = String(url.searchParams.get('projectId') || DEFAULT_OVERWATCH_PROJECT_ID).trim();
+      const status = getOverwatchBoardWritebackStatus(resolveOverwatchKanbanRoot(), projectId);
+      sendJson(res, status.ok ? 200 : 409, { ok: status.ok, boardWriteback: status });
+      return;
+    }
+
+    if (url.pathname === '/v1/overwatch/board-events') {
+      if (method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'method_not_allowed' });
+        return;
+      }
+
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        sendJson(res, 400, { ok: false, error: 'content_type_required' });
+        return;
+      }
+
+      let payload: any;
+      try {
+        const rawBody = await withTimeout(readRequestBody(req, 128 * 1024), 5000);
+        payload = rawBody && rawBody.trim().length > 0 ? JSON.parse(rawBody) : null;
+      } catch (err: any) {
+        const msg = String(err && err.message ? err.message : err);
+        if (msg === 'payload_too_large') {
+          sendJson(res, 413, { ok: false, error: 'payload_too_large' });
+          return;
+        }
+        if (msg === 'timeout') {
+          sendJson(res, 408, { ok: false, error: 'timeout' });
+          return;
+        }
+        sendJson(res, 400, { ok: false, error: 'invalid_json', message: msg });
+        return;
+      }
+
+      const result = appendOverwatchBoardEvent(payload || {}, {
+        rootAbs: resolveOverwatchKanbanRoot(),
+        projectId: payload?.projectId || DEFAULT_OVERWATCH_PROJECT_ID,
+        dryRun: payload?.dryRun === true,
+      });
+      sendJson(res, result.ok ? 200 : 400, { ok: result.ok, boardWriteback: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/formations/capabilities') {
+      const { FORMATION_CAPABILITIES } = await import('./formation-store.ts');
+      sendJson(res, 200, FORMATION_CAPABILITIES);
+      return;
+    }
+
+    if (url.pathname === '/v1/hell-week/run-context') {
+      if (method === 'GET') { sendJson(res, 200, { ok: true, inbox: await readHellWeekRunInbox(userDataPath()) }); return; }
+      try {
+        const rawBody = await withTimeout(readRequestBody(req, 256 * 1024), 5000);
+        const payload = rawBody ? JSON.parse(rawBody) : null;
+        const inbox = await stageHellWeekRunContext(userDataPath(), payload?.runtimeContext ?? payload, String(payload?.actor || 'hapa-avatar-builder'));
+        sendJson(res, 200, { ok: true, inbox });
+      } catch (error) { sendJson(res, 400, { ok: false, error: 'hell_week_context_invalid', message: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+
+    if (url.pathname === '/v1/hell-week/binding-control') {
+      if (method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method_not_allowed' }); return; }
+      try {
+        const rawBody = await withTimeout(readRequestBody(req, 64 * 1024), 5000);
+        const payload = rawBody ? JSON.parse(rawBody) : {};
+        const inbox = await controlHellWeekBinding(userDataPath(), { bindingId: String(payload.bindingId || ''), status: payload.status, actor: String(payload.actor || 'hapa-avatar-builder'), at: new Date().toISOString() });
+        sendJson(res, 200, { ok: true, inbox });
+      } catch (error) { sendJson(res, 400, { ok: false, error: 'hell_week_binding_control_invalid', message: error instanceof Error ? error.message : String(error) }); }
+      return;
+    }
+
+    if (url.pathname === '/v1/formations/state') {
+      const { readFormationState, writeFormationState } = await import('./formation-store.ts');
+      if (method === 'GET') {
+        const state = await readFormationState();
+        sendJson(res, 200, { ok: true, state });
+        return;
+      }
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!contentType.includes('application/json')) { sendJson(res, 400, { ok: false, error: 'content_type_required' }); return; }
+      try {
+        const rawBody = await withTimeout(readRequestBody(req, 5 * 1024 * 1024), 5000);
+        const state = rawBody ? JSON.parse(rawBody) : null;
+        const result = await writeFormationState(state, 'loopback-api');
+        sendJson(res, 200, result);
+      } catch (error) {
+        sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
       return;
     }
 
@@ -771,6 +984,14 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
         sendJson(res, 400, { ok: false, error: 'method_not_allowed' });
         return;
       }
+      if (!DEBUG_IPC_INVOKE_ALLOWLIST.has(requestedMethod)) {
+        sendJson(res, 400, {
+          ok: false,
+          error: 'method_not_allowed',
+          allowedMethods: Array.from(DEBUG_IPC_INVOKE_ALLOWLIST).sort(),
+        });
+        return;
+      }
 
       const maxArgs = 8;
       let args: any[] = [];
@@ -1061,6 +1282,136 @@ export async function startHapaDebugApi(options: StartHapaDebugApiOptions): Prom
         60000,
       );
       sendJson(res, 200, { ok: true, persistenceRebuildCardLibraryIndex: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/card-library-backend-status') {
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.cardLibraryBackendStatus !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          try {
+            const res = await api.cardLibraryBackendStatus();
+            return { ok: true, res };
+          } catch (err) {
+            return { ok: false, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        4000,
+      );
+      sendJson(res, 200, { ok: true, cardLibraryBackendStatus: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/card-library-master-ledger-import') {
+      const limitRaw = url.searchParams.get('limit');
+      const batchSizeRaw = url.searchParams.get('batchSize');
+      const actionRaw = String(url.searchParams.get('action') || '').trim().toLowerCase();
+      const action = actionRaw === 'import' || actionRaw === 'clear' ? actionRaw : 'dry-run';
+      const dryRun = action === 'dry-run' || url.searchParams.get('dryRun') !== 'false';
+      const limitParsed = typeof limitRaw === 'string' && limitRaw.trim().length > 0 ? Number.parseInt(limitRaw, 10) : undefined;
+      const batchSizeParsed = typeof batchSizeRaw === 'string' && batchSizeRaw.trim().length > 0 ? Number.parseInt(batchSizeRaw, 10) : undefined;
+      const payload: any = {
+        artifactPath: String(url.searchParams.get('artifactPath') || '').trim() || undefined,
+        action,
+        dryRun,
+        limit: typeof limitParsed === 'number' && Number.isFinite(limitParsed) && limitParsed > 0 ? Math.min(limitParsed, 250000) : undefined,
+        batchSize: typeof batchSizeParsed === 'number' && Number.isFinite(batchSizeParsed) && batchSizeParsed > 0 ? Math.min(batchSizeParsed, 1000) : undefined,
+        clearImportedFirst: url.searchParams.get('clearImportedFirst') === 'true',
+        includeOverlays: url.searchParams.get('includeOverlays') === 'true',
+      };
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.cardLibraryMasterLedgerImport !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          const payload = ${JSON.stringify(payload)};
+          try {
+            const res = await api.cardLibraryMasterLedgerImport(payload);
+            return { ok: true, payload, res };
+          } catch (err) {
+            return { ok: false, payload, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        30000,
+      );
+      sendJson(res, 200, { ok: true, cardLibraryMasterLedgerImport: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/card-library-ops-snapshot') {
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.cardLibraryOpsSnapshot !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          try {
+            const res = await api.cardLibraryOpsSnapshot();
+            return { ok: true, res };
+          } catch (err) {
+            return { ok: false, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        4000,
+      );
+      sendJson(res, 200, { ok: true, cardLibraryOpsSnapshot: result });
+      return;
+    }
+
+    if (url.pathname === '/v1/ipc/card-library-search') {
+      const limitRaw = url.searchParams.get('limit');
+      const cursorRaw = url.searchParams.get('cursor');
+      const splitValues = (value: string | null): string[] =>
+        String(value || '')
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+          .slice(0, 200);
+      const limitParsed = typeof limitRaw === 'string' && limitRaw.trim().length > 0 ? Number.parseInt(limitRaw, 10) : null;
+      const cursorParsed = typeof cursorRaw === 'string' && cursorRaw.trim().length > 0 ? Number.parseInt(cursorRaw, 10) : null;
+      const payload: any = {
+        coreName: String(url.searchParams.get('coreName') || 'card-library').trim(),
+        query: String(url.searchParams.get('query') || url.searchParams.get('search') || '').trim() || undefined,
+        cursor: typeof cursorParsed === 'number' && Number.isFinite(cursorParsed) && cursorParsed >= 0 ? cursorParsed : 0,
+        limit:
+          typeof limitParsed === 'number' && Number.isFinite(limitParsed) && limitParsed > 0
+            ? Math.min(limitParsed, 500)
+            : undefined,
+        sortBy: String(url.searchParams.get('sortBy') || 'newest').trim() || 'newest',
+        groupBy: String(url.searchParams.get('groupBy') || 'none').trim() || 'none',
+        backend: String(url.searchParams.get('backend') || 'auto').trim() || 'auto',
+        includeFacets: url.searchParams.get('includeFacets') !== 'false',
+        filters: {
+          filterTypes: splitValues(url.searchParams.get('filterTypes')),
+          types: splitValues(url.searchParams.get('types')),
+          mediaKinds: splitValues(url.searchParams.get('mediaKinds')),
+          sources: splitValues(url.searchParams.get('sources')),
+          tags: splitValues(url.searchParams.get('tags')),
+          grades: splitValues(url.searchParams.get('grades')),
+          schemas: splitValues(url.searchParams.get('schemas')),
+          validationStates: splitValues(url.searchParams.get('validationStates')),
+          contentProfile: url.searchParams.get('contentProfile') === 'complete' ? 'complete' : 'all',
+        },
+      };
+
+      const result = await evalInRenderer(
+        win,
+        `(async () => {
+          const api = (window).electronAPI;
+          if (!api || typeof api.cardLibrarySearch !== 'function') return { ok: false, error: 'electron_api_unavailable' };
+          const payload = ${JSON.stringify(payload)};
+          try {
+            const res = await api.cardLibrarySearch(payload);
+            return { ok: true, payload, res };
+          } catch (err) {
+            return { ok: false, payload, error: String(err && err.message ? err.message : err) };
+          }
+        })()`,
+        4000,
+      );
+      sendJson(res, 200, { ok: true, cardLibrarySearch: result });
       return;
     }
 

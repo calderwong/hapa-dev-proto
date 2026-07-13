@@ -17,6 +17,8 @@ export const DragCanvas: React.FC = () => {
     setZOffsets,
     updateItemPosition,
     removeItem,
+    recoverAllItems,
+    undoLastRemoval,
     setPoses,
     hudDock,
     setHudDock,
@@ -40,12 +42,22 @@ export const DragCanvas: React.FC = () => {
   const [recenterTick, setRecenterTick] = useState(0);
   const [showRecenterPulse, setShowRecenterPulse] = useState(false);
   const [hudRect, setHudRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [placementMessage, setPlacementMessage] = useState('');
   const recenterPulseRef = useRef<HTMLDivElement | null>(null);
 
   const dragCountRef = useRef(0);
   const AUTO_PIN_ON_DRAG_KEY = 'hapa.overlayDetails.autoPinOnDrag.v1';
 
   const hasItems = items.length > 0;
+
+  useEffect(() => {
+    const onResult = (event: Event) => {
+      const detail = (event as CustomEvent<{ accepted?: boolean; message?: string; reason?: string }>).detail;
+      setPlacementMessage(detail?.accepted ? detail.message || 'Placement complete.' : detail?.reason || 'Placement was not completed.');
+    };
+    window.addEventListener('hapa.overlayCard.dropResult', onResult as EventListener);
+    return () => window.removeEventListener('hapa.overlayCard.dropResult', onResult as EventListener);
+  }, []);
 
   useEffect(() => {
     selectedItemIdRef.current = selectedItemId;
@@ -113,6 +125,12 @@ export const DragCanvas: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+        e.preventDefault();
+        undoLastRemoval();
+        return;
+      }
 
       if (e.ctrlKey && e.shiftKey && (e.key === 'r' || e.key === 'R')) {
         window.dispatchEvent(new Event('hapa.overlayHud.reset'));
@@ -222,6 +240,18 @@ export const DragCanvas: React.FC = () => {
         return;
       }
 
+      if (selectedId && (e.key === 'r' || e.key === 'R') && !e.shiftKey) {
+        e.preventDefault();
+        removeItemRef.current(selectedId);
+        return;
+      }
+
+      if (e.shiftKey && (e.key === 'r' || e.key === 'R')) {
+        e.preventDefault();
+        recoverAllItems();
+        return;
+      }
+
       if (selectedId && (e.key === 'c' || e.key === 'C')) {
         e.preventDefault();
         setPosesRef.current((prev) => {
@@ -275,7 +305,7 @@ export const DragCanvas: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [recoverAllItems, undoLastRemoval]);
 
   useEffect(() => {
     const isEditableTarget = (t: HTMLElement | null) => {
@@ -571,6 +601,7 @@ export const DragCanvas: React.FC = () => {
   if (!hasItems) {
     return (
       <div className="fixed inset-0 z-[2147483000] pointer-events-none [perspective:1200px]">
+        <div className="sr-only" role="status" aria-live="polite">{placementMessage}</div>
         <FormationHud
           overlayLayout={overlayLayout}
           setOverlayLayout={setOverlayLayout}
@@ -586,6 +617,9 @@ export const DragCanvas: React.FC = () => {
           updateItemPosition={updateItemPosition}
           itemCount={0}
           onRecenter={() => {}}
+          onRecoverAll={recoverAllItems}
+          onReturnSelected={() => selectedItemId && removeItem(selectedItemId)}
+          onUndo={undoLastRemoval}
         />
       </div>
     );
@@ -593,6 +627,8 @@ export const DragCanvas: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-[2147483000] pointer-events-none [perspective:1200px]">
+      <div className="sr-only" role="status" aria-live="polite">{placementMessage}</div>
+      {placementMessage ? <div className="fixed left-1/2 top-20 -translate-x-1/2 pointer-events-none rounded-lg border border-cyan-400/30 bg-gray-950/90 px-3 py-2 text-xs text-cyan-100 shadow-xl">{placementMessage}</div> : null}
       <FormationHud
         overlayLayout={overlayLayout}
         setOverlayLayout={setOverlayLayout}
@@ -611,6 +647,9 @@ export const DragCanvas: React.FC = () => {
           setRecenterTick((v) => v + 1);
           setShowRecenterPulse(true);
         }}
+        onRecoverAll={recoverAllItems}
+        onReturnSelected={() => selectedItemId && removeItem(selectedItemId)}
+        onUndo={undoLastRemoval}
       />
 
       {showRecenterPulse && overlayLayout.mode !== 'free' ? (

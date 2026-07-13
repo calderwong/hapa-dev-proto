@@ -75,4 +75,4 @@ We will use standard HTML5 Drag and Drop API for simplicity and performance, avo
 *   **Theme**: "Cyber-Inventory". Dark backgrounds, grid lines, glowing borders for active slots.
 *   **Empty Slots**: Show wireframe icons (e.g., a wireframe running dog for 'Run' slot).
 *   **Filled Slots**: Show the thumbnail of the GIF.
-*   **Reference**: Diablo II Inventory, but with Astro UXDS colors (Cyan/Dark Blue).
+*   **Reference**: Diablo II Inventory, but with Hapa Neoblade colors (Cyan/Dark Blue).

@@ -58,7 +58,7 @@ Hell Week v2 transforms the pipeline from a monolithic batch-processing system i
 
 ### R1: Hell Week Menu Icon
 - Add icon to left menu matching other items
-- Use appropriate Astros/space theme icon
+- Use appropriate Hapa Neoblade/space theme icon
 
 ### R2: Model Selection Toggle (Thor)
 - Toggle between "Smart LLM" and "Fast LLM" for Thor phase
@@ -226,7 +226,7 @@ interface CardHypercore {
 ## UI/UX Design
 
 ### Hell Week Icon
-- Icon: `satellite-3` or `rocket` from Astro UXDS
+- Icon: `satellite-3` or `rocket` from Hapa Neoblade
 - Matches existing menu style
 
 ### Thor Model Toggle

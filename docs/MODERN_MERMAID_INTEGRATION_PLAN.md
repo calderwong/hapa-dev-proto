@@ -21,7 +21,7 @@ A modern Mermaid.js diagram editor with:
 | TypeScript | 5.9 | 5.x | ✅ |
 | Vite | 7.2 | 6.x | ✅ (already using) |
 | Tailwind | 4.1 | 3.x | ⚠️ (version diff) |
-| Icons | Lucide | Astro UXDS | ⚠️ (mix allowed) |
+| Icons | Lucide | Hapa Neoblade | ⚠️ (mix allowed) |
 
 ## Integration Strategy
 

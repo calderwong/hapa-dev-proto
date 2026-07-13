@@ -1,6 +1,8 @@
 // @ts-nocheck
 import React, { useEffect, useState } from 'react';
 import PageContainer from '../components/PageContainer';
+import { formatProviderErrorForOperator, normalizeProviderErrorForRenderer } from '../utils/providerErrors';
+import GenerationTemplatesPanel from '../components/GenerationTemplatesPanel';
 
 interface GeminiRequestEntry {
     id: string;
@@ -74,7 +76,7 @@ const DEFAULT_PIPELINE_SETTINGS: PipelineSettings = {
     thorModel: 'fast-llm',
     thorThrottleMs: 2000,
     mediaThrottleMs: 3000,
-    imageProvider: 'hapa-ltx',
+    imageProvider: 'hapa-media',
     videoLoopProvider: 'hapa-ltx',
     openAIImageModel: 'gpt-image-2',
     localLlmModel: 'mtplx-qwen36-27b-optimized-speed',
@@ -160,6 +162,7 @@ const QueueMediaPreview = ({
     const src = toQueueMediaSrc(path);
     const resolvedKind = inferQueuePreviewKind(kind, path);
     const [mediaState, setMediaState] = useState<'idle' | 'ready' | 'error'>('idle');
+    const [isOpen, setIsOpen] = useState(false);
     const initials = String(title || label || 'HC')
         .split(/\s+/)
         .map(part => part[0])
@@ -173,64 +176,116 @@ const QueueMediaPreview = ({
     }, [src, resolvedKind]);
 
     return (
-        <div className={`queue-preview ${active ? 'is-active' : ''} ${tone === 'fuchsia' ? 'is-fuchsia' : 'is-cyan'}`}>
-            {src && resolvedKind === 'image' ? (
-                <img src={src} alt={title || 'Queue preview'} className="queue-preview-media" loading="lazy" />
-            ) : src && resolvedKind === 'video' ? (
-                <>
-                    <video
-                        key={src}
-                        src={src}
-                        className="queue-preview-media"
-                        muted
-                        loop
-                        playsInline
-                        preload="auto"
-                        controls
-                        onLoadedData={(event) => {
-                            setMediaState('ready');
-                            try {
-                                if (event.currentTarget.currentTime === 0) {
-                                    event.currentTarget.currentTime = 0.04;
+        <>
+            <div
+                className={`queue-preview ${active ? 'is-active' : ''} ${tone === 'fuchsia' ? 'is-fuchsia' : 'is-cyan'}`}
+                onClick={() => {
+                    if (src) setIsOpen(true);
+                }}
+            >
+                {src && resolvedKind === 'image' ? (
+                    <img src={src} alt={title || 'Queue preview'} className="queue-preview-media" loading="lazy" />
+                ) : src && resolvedKind === 'video' ? (
+                    <>
+                        <video
+                            key={src}
+                            src={src}
+                            className="queue-preview-media"
+                            muted
+                            loop
+                            playsInline
+                            preload="auto"
+                            controls
+                            onLoadedData={(event) => {
+                                setMediaState('ready');
+                                try {
+                                    if (event.currentTarget.currentTime === 0) {
+                                        event.currentTarget.currentTime = 0.04;
+                                    }
+                                } catch {
+                                    // Some local file decoders do not allow seeking before metadata is ready.
                                 }
-                            } catch {
-                                // Some local file decoders do not allow seeking before metadata is ready.
-                            }
-                        }}
-                        onCanPlay={(event) => {
-                            setMediaState('ready');
-                            if (active) {
+                            }}
+                            onCanPlay={(event) => {
+                                setMediaState('ready');
+                                if (active) {
+                                    event.currentTarget.play().catch(() => undefined);
+                                }
+                            }}
+                            onMouseEnter={(event) => {
                                 event.currentTarget.play().catch(() => undefined);
-                            }
-                        }}
-                        onMouseEnter={(event) => {
-                            event.currentTarget.play().catch(() => undefined);
-                        }}
-                        onMouseLeave={(event) => {
-                            if (!active) event.currentTarget.pause();
-                        }}
-                        onError={() => setMediaState('error')}
-                    />
-                    {mediaState === 'error' && (
-                        <div className="queue-preview-state is-error">Video load failed</div>
-                    )}
-                    {mediaState !== 'error' && (
-                        <div className="queue-preview-state">hover / play</div>
-                    )}
-                </>
-            ) : src && resolvedKind === 'audio' ? (
-                <div className="queue-preview-fallback">
-                    <rux-icon icon="volume-up" size="small"></rux-icon>
-                    <span>Audio</span>
-                </div>
-            ) : (
-                <div className="queue-preview-fallback">
-                    <span className="queue-preview-initials">{initials}</span>
-                    {text ? <span className="queue-preview-text">{text}</span> : <span>{label || 'Card'}</span>}
+                            }}
+                            onMouseLeave={(event) => {
+                                if (!active) event.currentTarget.pause();
+                            }}
+                            onError={() => setMediaState('error')}
+                        />
+                        {mediaState === 'error' && (
+                            <div className="queue-preview-state is-error">Video load failed</div>
+                        )}
+                        {mediaState !== 'error' && (
+                            <div className="queue-preview-state">hover / play</div>
+                        )}
+                    </>
+                ) : src && resolvedKind === 'audio' ? (
+                    <div className="queue-preview-fallback">
+                        <rux-icon icon="volume-up" size="small"></rux-icon>
+                        <span>Audio</span>
+                    </div>
+                ) : (
+                    <div className="queue-preview-fallback">
+                        <span className="queue-preview-initials">{initials}</span>
+                        {text ? <span className="queue-preview-text">{text}</span> : <span>{label || 'Card'}</span>}
+                    </div>
+                )}
+                {label && <div className="queue-preview-label">{label}</div>}
+            </div>
+
+            {isOpen && src && (
+                <div
+                    className="queue-preview-modal-overlay"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        setIsOpen(false);
+                    }}
+                >
+                    <div
+                        className="queue-preview-modal-container"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <button
+                            className="queue-preview-modal-close"
+                            onClick={() => setIsOpen(false)}
+                        >
+                            ✕
+                        </button>
+                        {resolvedKind === 'image' ? (
+                            <img
+                                src={src}
+                                alt={title || 'Output preview'}
+                                className="queue-preview-modal-media"
+                            />
+                        ) : resolvedKind === 'video' ? (
+                            <video
+                                src={src}
+                                className="queue-preview-modal-media"
+                                controls
+                                autoPlay
+                                loop
+                                playsInline
+                            />
+                        ) : null}
+                        <div className="queue-preview-modal-info font-mono">
+                            <div className={`queue-preview-modal-title ${tone === 'fuchsia' ? 'text-fuchsia-400' : 'text-cyan-400'}`}>
+                                {title || label || 'Output Preview'}
+                            </div>
+                            <div className="queue-preview-modal-path">{path}</div>
+                            {text && <div className="text-gray-400 text-xs mt-2 leading-relaxed max-w-2xl">{text}</div>}
+                        </div>
+                    </div>
                 </div>
             )}
-            {label && <div className="queue-preview-label">{label}</div>}
-        </div>
+        </>
     );
 };
 
@@ -254,7 +309,12 @@ const QueueTelemetryLine = ({ telemetry, fallbackProvider }: { telemetry?: any; 
     );
 };
 
-const Admin: React.FC = () => {
+interface AdminProps {
+    mode?: 'admin' | 'healing';
+}
+
+const Admin: React.FC<AdminProps> = ({ mode = 'admin' }) => {
+    const isHealing = mode === 'healing';
     const [entries, setEntries] = useState<GeminiRequestEntry[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [editorValue, setEditorValue] = useState('');
@@ -502,6 +562,17 @@ const Admin: React.FC = () => {
                 if (window.electronAPI?.getPipelineSettings) {
                     const directPipelineSettings = await window.electronAPI.getPipelineSettings();
                     setPipelineSettings(mergePipelineSettings(directPipelineSettings));
+                }
+                if (window.electronAPI?.getGenerationTemplateSettings) {
+                    const generationSettings = await window.electronAPI.getGenerationTemplateSettings();
+                    const healingImage = generationSettings.templates.find((item) => item.id === generationSettings.defaults.healing?.image);
+                    const healingVideo = generationSettings.templates.find((item) => item.id === generationSettings.defaults.healing?.video);
+                    if (healingImage && ['hapa-ltx', 'openai-image', 'hapa-media', 'gemini', 'local-vision'].includes(healingImage.node)) {
+                        setCardImageQueueProvider(healingImage.node as any);
+                    }
+                    if (healingVideo && CARD_LOOP_PROVIDER_OPTIONS.some((item) => item.id === healingVideo.node)) {
+                        setCardLoopQueueProvider(healingVideo.node as CardLoopQueueProvider);
+                    }
                 }
             } catch (err) {
                 console.error('Failed to load admin settings', err);
@@ -1142,6 +1213,22 @@ const Admin: React.FC = () => {
     const bootVideoItems = Array.isArray(bootVideoQueue?.items) ? bootVideoQueue.items : [];
     const bootVideoDir = bootVideoQueue?.dir || '.vibes';
     const bootVideoHasApi = typeof window !== 'undefined' && !!window.electronAPI?.hapaBootVideosList;
+    const cardLoopQueueOperatorError = cardLoopQueueErrorText
+        ? formatProviderErrorForOperator(
+            normalizeProviderErrorForRenderer(cardLoopQueueErrorText, {
+                provider: 'unknown',
+                model: cardLoopQueueProvider,
+            }),
+        )
+        : null;
+    const cardImageQueueOperatorError = cardImageQueueErrorText
+        ? formatProviderErrorForOperator(
+            normalizeProviderErrorForRenderer(cardImageQueueErrorText, {
+                provider: cardImageQueueProvider === 'gemini' ? 'gemini' : 'unknown',
+                model: cardImageQueueProvider,
+            }),
+        )
+        : null;
 
     return (
         <PageContainer>
@@ -1279,6 +1366,79 @@ const Admin: React.FC = () => {
                     background: rgba(3, 7, 18, 0.72);
                     flex: 0 0 auto;
                     position: relative;
+                    cursor: pointer;
+                    transition: border-color 0.2s, box-shadow 0.2s;
+                }
+                .queue-preview:hover {
+                    border-color: rgba(255, 255, 255, 0.22);
+                    box-shadow: 0 0 8px rgba(255, 255, 255, 0.08);
+                }
+                .queue-preview-modal-overlay {
+                    position: fixed;
+                    inset: 0;
+                    background: rgba(3, 7, 18, 0.88);
+                    backdrop-filter: blur(12px);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    z-index: 9999;
+                    animation: queue-fade-in 0.2s ease-out;
+                }
+                .queue-preview-modal-container {
+                    background: rgba(17, 24, 39, 0.95);
+                    border: 1px solid rgba(255, 255, 255, 0.1);
+                    border-radius: 12px;
+                    padding: 1.5rem;
+                    max-width: 90vw;
+                    max-height: 90vh;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 1rem;
+                    position: relative;
+                    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+                }
+                .queue-preview-modal-close {
+                    position: absolute;
+                    top: 1rem;
+                    right: 1rem;
+                    background: rgba(255, 255, 255, 0.1);
+                    border: none;
+                    color: white;
+                    width: 2rem;
+                    height: 2rem;
+                    border-radius: 999px;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    transition: background 0.2s;
+                }
+                .queue-preview-modal-close:hover {
+                    background: rgba(255, 255, 255, 0.2);
+                }
+                .queue-preview-modal-media {
+                    max-width: 100%;
+                    max-height: 70vh;
+                    object-fit: contain;
+                    border-radius: 6px;
+                    border: 1px solid rgba(255, 255, 255, 0.05);
+                }
+                .queue-preview-modal-info {
+                    color: white;
+                }
+                .queue-preview-modal-title {
+                    font-size: 1.1rem;
+                    font-weight: 600;
+                }
+                .queue-preview-modal-path {
+                    font-size: 0.8rem;
+                    color: #9ca3af;
+                    word-break: break-all;
+                    margin-top: 0.25rem;
+                }
+                @keyframes queue-fade-in {
+                    from { opacity: 0; }
+                    to { opacity: 1; }
                 }
                 .queue-preview.is-active {
                     border-color: rgba(34, 211, 238, 0.55);
@@ -1412,17 +1572,18 @@ const Admin: React.FC = () => {
                 <div className="flex items-end justify-between border-b border-gray-800 pb-6 mb-8">
                     <div>
                         <h2 className="text-3xl font-bold text-white tracking-tight flex items-center gap-3">
-                            <rux-icon icon="settings-remote" size="large"></rux-icon>
-                            ADMIN CONSOLE <span className="text-red-400 text-lg font-mono font-normal opacity-80">// SYSTEM OVERVIEW</span>
+                            <rux-icon icon={isHealing ? 'healing' : 'settings-remote'} size="large"></rux-icon>
+                            {isHealing ? 'MEDIA HEALING' : 'ADMIN CONSOLE'} <span className={`${isHealing ? 'text-fuchsia-400' : 'text-red-400'} text-lg font-mono font-normal opacity-80`}>// {isHealing ? 'IMAGE + VIDEO BACKFILL' : 'SYSTEM OVERVIEW'}</span>
                         </h2>
                         <p className="text-gray-400 mt-2 font-mono text-xs tracking-wide pl-12">
-                            MANAGE SYSTEM SETTINGS AND INSPECT REQUEST LOGS
+                            {isHealing ? 'FIND MISSING CARD MEDIA, GENERATE REPLACEMENTS, AND CONTROL CMS GENERATION TEMPLATES' : 'MANAGE SYSTEM SETTINGS AND INSPECT REQUEST LOGS'}
                         </p>
                     </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 h-[calc(100vh-250px)]">
+                <div className={`grid grid-cols-1 ${isHealing ? '' : 'lg:grid-cols-3 h-[calc(100vh-250px)]'} gap-8`}>
                     {/* Left Column: Controls & Logs */}
+                    {!isHealing && (
                     <div className="space-y-6 flex flex-col h-full">
                         {/* System Controls */}
                         <div className="space-y-2">
@@ -2022,9 +2183,12 @@ const Admin: React.FC = () => {
                             </div>
                         </div>
                     </div>
+                    )}
 
                     {/* Right Column: Payload Inspector */}
-                    <div className="lg:col-span-2 flex flex-col h-full min-h-0 gap-6">
+                    <div className={`${isHealing ? '' : 'lg:col-span-2'} flex flex-col h-full min-h-0 gap-6`}>
+                        {isHealing && <GenerationTemplatesPanel />}
+                        {isHealing && (<>
                         <div className="space-y-2">
                             <div className="flex items-center gap-2 text-cyan-400 font-bold tracking-widest text-xs uppercase">
                                 <rux-icon icon="video" size="extra-small"></rux-icon>
@@ -2386,8 +2550,13 @@ const Admin: React.FC = () => {
                                                         {cardLoopQueueStatusText && (
                                                             <div className="text-xs text-emerald-400 font-mono">{cardLoopQueueStatusText}</div>
                                                         )}
-                                                        {cardLoopQueueErrorText && (
-                                                            <div className="text-xs text-red-400 font-mono">{cardLoopQueueErrorText}</div>
+                                                        {cardLoopQueueOperatorError && (
+                                                            <div className="rounded-lg border border-red-500/30 bg-red-950/30 p-3 text-xs text-red-100 font-mono space-y-1">
+                                                                <div className="font-bold">{cardLoopQueueOperatorError.title}</div>
+                                                                <div>{cardLoopQueueOperatorError.message}</div>
+                                                                <div>Next: {cardLoopQueueOperatorError.action}</div>
+                                                                <div className="text-red-300/70">{cardLoopQueueOperatorError.meta}</div>
+                                                            </div>
                                                         )}
                                                     </div>
                                                 )}
@@ -2739,8 +2908,13 @@ const Admin: React.FC = () => {
                                                         {cardImageQueueStatusText && (
                                                             <div className="text-xs text-emerald-400 font-mono">{cardImageQueueStatusText}</div>
                                                         )}
-                                                        {cardImageQueueErrorText && (
-                                                            <div className="text-xs text-red-400 font-mono">{cardImageQueueErrorText}</div>
+                                                        {cardImageQueueOperatorError && (
+                                                            <div className="rounded-lg border border-red-500/30 bg-red-950/30 p-3 text-xs text-red-100 font-mono space-y-1">
+                                                                <div className="font-bold">{cardImageQueueOperatorError.title}</div>
+                                                                <div>{cardImageQueueOperatorError.message}</div>
+                                                                <div>Next: {cardImageQueueOperatorError.action}</div>
+                                                                <div className="text-red-300/70">{cardImageQueueOperatorError.meta}</div>
+                                                            </div>
                                                         )}
                                                     </div>
                                                 )}
@@ -2881,6 +3055,9 @@ const Admin: React.FC = () => {
                             </div>
                         </div>
 
+                        </>)}
+
+                        {!isHealing && (
                         <div className="flex flex-col h-full min-h-0">
                             <div className="flex items-center justify-between mb-2">
                                 <div className="flex items-center gap-2 text-purple-400 font-bold tracking-widest text-xs uppercase">
@@ -2928,6 +3105,7 @@ const Admin: React.FC = () => {
                                 )}
                             </div>
                         </div>
+                        )}
                     </div>
                 </div>
             </div>

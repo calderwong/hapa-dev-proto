@@ -1,5 +1,6 @@
-import { getCoreLength, getP2PStats, getStorageDir } from './p2p';
+import { getCoreLength, getP2PStats, getStorageDir, type P2PStatsSnapshot } from './p2p';
 import { getPersistence, getPersistenceMetaValue } from './persistence';
+import { DEFAULT_OVERWATCH_PROJECT_ID, getOverwatchBoardWritebackStatus, type OverwatchBoardStatus } from './overwatch-board';
 
 const CARD_LIBRARY_CORE_NAME = 'card-library';
 const WIKI_CORE_NAME = 'wormhole-wiki-entries';
@@ -9,10 +10,7 @@ export type DiagnosticsSnapshot = {
   time: string;
   storageDir: string;
   cwd: string;
-  p2p: {
-    peers: number;
-    publicKey?: string;
-  };
+  p2p: P2PStatsSnapshot;
   cardLibrary: {
     coreName: string;
     hypercoreLength: number;
@@ -32,6 +30,7 @@ export type DiagnosticsSnapshot = {
     coreName: string;
     hypercoreLength: number;
   };
+  overwatchBoard: OverwatchBoardStatus;
 };
 
 const parseFiniteInt = (value: string | null): number | null => {
@@ -119,5 +118,6 @@ export async function getDiagnosticsSnapshot(): Promise<DiagnosticsSnapshot> {
       coreName: WIKI_CORE_NAME,
       hypercoreLength: wikiLength,
     },
+    overwatchBoard: getOverwatchBoardWritebackStatus(undefined, DEFAULT_OVERWATCH_PROJECT_ID),
   };
 }

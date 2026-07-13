@@ -159,7 +159,7 @@ ThorsHamma.tsx
 
 ## Styling Notes
 
-- **ASTROS aesthetic**: Dark background, cyan/purple glows
+- **Hapa Neoblade aesthetic**: Dark background, cyan/purple glows
 - **Set Card**: Larger, centered, with gradient border
 - **Child Cards**: Smaller grid, hover lift effect
 - **Tier colors**: Match existing tier system

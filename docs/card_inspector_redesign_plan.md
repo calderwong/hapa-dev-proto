@@ -58,7 +58,7 @@ Merge Card Inspector (CardLibrary) with Card Details (CardDetails/Peruser) into 
 1. **Unified Experience**: One component that works in both contexts
 2. **Rich Data Display**: Show ALL available card data
 3. **Futuristic RPG Aesthetic**: Holographic borders, quality bars, stat bars, skill badges
-4. **ASTROS Design**: Dark backgrounds, glowing accents, monospace fonts
+4. **Hapa Neoblade Design**: Dark backgrounds, glowing accents, monospace fonts
 5. **Full Functionality**: Keep ALL features from both components
 
 ---
@@ -199,7 +199,7 @@ Merge Card Inspector (CardLibrary) with Card Details (CardDetails/Peruser) into 
 
 ---
 
-## Color Scheme (ASTROS)
+## Color Scheme (Hapa Neoblade)
 
 - **Background**: `bg-gray-900`, `bg-gray-800/50`
 - **Borders**: `border-gray-700`, `border-cyan-500/30`

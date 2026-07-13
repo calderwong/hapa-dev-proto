@@ -4,10 +4,12 @@ Context date: 2026-05-21
 Repository: `$HAPA_DEV_PROTO_ROOT`
 Global wiki node: `[[Nodes/Existing/hapa-dev-proto|hapa-dev-proto]]`
 
+**Ecosystem note:** This is the main operator workbench. Pair it with the **Hapa front door** for the node constellation, quickstart, architecture, and glossary: `$HAPA_DESKTOP_ROOT/hapa/README.md` (new `NEW_AGENT_QUICKSTART.md`, `ECOSYSTEM_ARCHITECTURE.md`, `GLOSSARY.md`, `BLACK_HORIZON_FLEET_OPERATOR_GUIDE.md`).
+
 ## Useful
 
 - This repository is the Mac-side Hapa AG / Hapa Dev Proto Electron workbench.
-- Verified stack from `package.json` and docs: Electron 39, React 19, Vite 7, TypeScript 5.9, Tailwind, Hypercore/Hyperswarm, Google Gemini/Vertex, OpenAI, local llama.cpp, and Astro UXDS components.
+- Verified stack from `package.json` and docs: Electron 39, React 19, Vite 7, TypeScript 5.9, Tailwind, Hypercore/Hyperswarm, Google Gemini/Vertex, OpenAI, local llama.cpp, and Hapa Neoblade components.
 - Verified run/check commands: `npm run dev`, `npm run electron`, `npm run build`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:openai`, `npm run test:gemini`, `npm run stress:memory`, `npm run rebuild:native`.
 - The repo contains local node-service prototypes under `nodes/`, plus reference docs for debug API and node topology under `docs/reference/`.
 - The Debug API is opt-in, loopback-bound, GET-only, bearer-token protected except public health, and intended for local developer automation.

@@ -1,0 +1,149 @@
+{
+  "id": "hapa-dev-proto",
+  "name": "hapa-dev-proto",
+  "displayName": "Hapa Dev Proto",
+  "productName": "Hapa AG",
+  "version": "0.0.0",
+  "kind": "desktop-app",
+  "group": "apps",
+  "status": "active-primary-app",
+  "description": "Electron/React Hapa operator workbench for chat, cards, Wormhole processing, Skill Card forging, wiki browsing, local AI, media workflows, P2P Hypercore experiments, 3D Nexus visualization, and local debug automation.",
+  "repository": {
+    "name": "hapa-dev-proto",
+    "targetAssemblyPath": "hapa-system/apps/hapa-dev-proto",
+    "publicationBoundary": "docs/PUBLICATION_BOUNDARY.md",
+    "connectivity": "docs/HAPA_CONNECTIVITY.md"
+  },
+  "runtime": {
+    "shell": "electron",
+    "renderer": "react-vite-typescript",
+    "packageName": "hapa-ag",
+    "electronAppId": "com.paramation.hapa-ag",
+    "entrypoints": {
+      "dev": "npm run dev",
+      "build": "npm run build",
+      "typecheck": "npm run typecheck",
+      "test": "npm test",
+      "lint": "npm run lint"
+    }
+  },
+  "interfaces": {
+    "desktop": {
+      "type": "electron",
+      "renderer": "src/main.tsx",
+      "main": "electron/main.ts",
+      "preload": "electron/preload.ts"
+    },
+    "debugApi": {
+      "type": "loopback-http",
+      "enabledBy": ["HAPA_DEBUG_API=1", "--debug-api"],
+      "bind": "127.0.0.1",
+      "auth": "bearer-token",
+      "methods": ["GET", "POST"],
+      "reference": "docs/reference/HAPA_NODE_API_REFERENCE.md"
+    },
+    "hermesHarness": {
+      "type": "electron-ipc",
+      "rendererRoute": "/hermes",
+      "main": "electron/hermes-harness.ts",
+      "runtime": "/Users/calderwong/.hermes/hermes-agent",
+      "profileRoot": "/Users/calderwong/.hermes/profiles",
+      "bootSkill": "/Users/calderwong/.hermes/skills/hapa/hapa-dev-proto-work-surface/SKILL.md",
+      "reference": "docs/HERMES_WORK_SURFACE.md"
+    },
+    "skillCardForge": {
+      "type": "electron-ipc",
+      "rendererRoute": "/skill-card-forge",
+      "main": "electron/skill-card-forge.ts",
+      "source": "identity-verified loopback Hapa Second Brain turn-skill API",
+      "outputSchema": "hapa.skill-card.v2",
+      "mediaImportSchema": "hapa.skill-card-forge.media-run.v2",
+      "mediaIndexSchema": "hapa.skill-card-forge.media-index.v1",
+      "reference": "docs/SKILL_CARD_FORGE_WORKFLOW.md"
+    },
+    "runtimeHealth": {
+      "type": "targeted-electron-ipc-health-probes",
+      "telemetryNode": "http://127.0.0.1:8730",
+      "overcardHost": "http://127.0.0.1:8794",
+      "reference": "docs/RUNTIME_HEALTH_AND_PERFORMANCE.md"
+    },
+    "p2p": {
+      "type": "hypercore-hyperswarm",
+      "reference": "docs/Hypercore_Storage_and_DB_Reference.md"
+    },
+    "overwindCardProducer": {
+      "type": "sqlite-wal-origin-outbox",
+      "originNode": "hapa-dev-proto",
+      "nativeSource": "card-library Hypercore plus embedded Atlas records",
+      "delivery": "authenticated Overwind Card ingress batch",
+      "durableAckRequired": true,
+      "reference": "docs/DEV_PROTO_OVERWIND_CARD_PRODUCER.md"
+    },
+    "overwindCardSubscriber": {
+      "type": "authenticated-snapshot-delta-subscriber",
+      "subscriberId": "hapa-dev-proto-atlas",
+      "normalReads": ["search", "hydrate", "history", "comments", "lineage"],
+      "atlasProjection": "fixed-watermark snapshot plus acknowledged cursor deltas",
+      "offlinePolicy": "bounded local-stale projection; never labeled acknowledged truth",
+      "reference": "docs/DEV_PROTO_OVERWIND_SUBSCRIBER_CUTOVER.md"
+    }
+  },
+  "readsFrom": [
+    "operator UI input",
+    "Hermes Agent profile chat and local image/file handoff",
+    "local card and wiki data",
+    "local media attachments",
+    "provider settings stored locally",
+    "local GGUF model files and llama.cpp server paths",
+    "Hypercore card-library and related app cores",
+    "read-only Hapa Second Brain turn-skill clusters and exemplar links over an identity-verified loopback API",
+    "Hapa ecosystem docs, node manifests, and wiki context"
+    ,"Overwind authoritative Card search, hydration, history, comments, lineage, snapshots, and deltas"
+  ],
+  "writesTo": [
+    "local card-library state",
+    "SQLite projection cache",
+    "Hypercore append-only logs",
+    "canonical Card events queued in the local Overwind origin outbox",
+    "generated summaries, key terms, wiki entries, and media derivatives",
+    "local settings and diagnostics",
+    "debug snapshots exposed through the opt-in loopback Debug API",
+    "profile-scoped Hermes chat transcripts and attachment manifests through the Hermes Work Surface",
+    "append-only Overwatch Kanban status/evidence events through the guarded board writeback route",
+    "reviewed Skill Cards, Skill Card sets, and local Skill Forge run manifests through explicit publication"
+  ],
+  "relatedNodes": [
+    "hapa",
+    "Hapa_Worldbuilding_Wiki",
+    "hapa_second_brain",
+    "hapa-overwatch-kanban",
+    "hapa-quest-keeper",
+    "hapa-anvil-node",
+    "hapa-lance-node",
+    "hapa-telemetry-node",
+    "hapa-keys-node",
+    "hapa-media-node",
+    "hapa-ltx-node"
+  ],
+  "safeActionPolicy": {
+    "localFirst": true,
+    "debugApi": "opt-in, loopback-bound, token-gated; POST routes must be documented, scoped, validated, and append-only or confirmation-gated",
+    "doNotCommit": [
+      "provider keys",
+      "Firebase config values",
+      "local settings stores",
+      "generated cards",
+      "Hypercore storage",
+      "local media",
+      "model downloads",
+      "packaged apps",
+      "dist outputs",
+      "source data exports"
+    ]
+  },
+  "board": {
+    "projectId": "hapa-app-hapa-dev-proto",
+    "eventLog": "$HAPA_OVERWATCH_KANBAN_ROOT/data/hapa-app-hapa-dev-proto/events.ndjson",
+    "recordOwner": "hapa-overwatch-kanban"
+  }
+}

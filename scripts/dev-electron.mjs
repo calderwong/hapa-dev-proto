@@ -1,8 +1,10 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
+import os from 'node:os';
 
 const require = createRequire(import.meta.url);
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
@@ -14,8 +16,103 @@ const devHost = '127.0.0.1';
 const requestedPort = Number.parseInt(process.env.HAPA_DEV_PORT ?? '5173', 10);
 const basePort = Number.isFinite(requestedPort) ? requestedPort : 5173;
 const mode = process.argv[2] ?? 'dev';
+const launcherLockPath = path.join(os.tmpdir(), 'hapa-dev-proto-dev-launcher.pid');
 const children = new Set();
 let shuttingDown = false;
+
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function replacePreviousLauncher() {
+  let previousPid = 0;
+  try {
+    previousPid = Number.parseInt(fs.readFileSync(launcherLockPath, 'utf8').trim(), 10);
+  } catch {
+    // No previous launcher has claimed this app.
+  }
+
+  if (isProcessAlive(previousPid)) {
+    console.log(`[Lifecycle] Replacing existing hapa-dev-proto launcher (${previousPid}).`);
+    try {
+      process.kill(previousPid, 'SIGTERM');
+    } catch {
+      // It may have exited between the liveness check and signal.
+    }
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && isProcessAlive(previousPid)) {
+      await wait(100);
+    }
+    if (isProcessAlive(previousPid)) {
+      try {
+        process.kill(previousPid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+
+  fs.writeFileSync(launcherLockPath, `${process.pid}\n`, 'utf8');
+}
+
+async function stopLegacyElectronInstances() {
+  if (process.platform === 'win32') return;
+
+  let processList = '';
+  try {
+    processList = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
+  } catch {
+    return;
+  }
+
+  const stalePids = processList
+    .split('\n')
+    .map((line) => {
+      const match = line.trim().match(/^(\d+)\s+(.+)$/);
+      if (!match) return 0;
+      const pid = Number.parseInt(match[1], 10);
+      const command = match[2];
+      return pid !== process.pid && command.startsWith(`${electronBinary} `) ? pid : 0;
+    })
+    .filter((pid) => pid > 0);
+
+  if (stalePids.length === 0) return;
+  console.log(`[Lifecycle] Stopping ${stalePids.length} legacy hapa-dev-proto desktop instance(s).`);
+  for (const pid of stalePids) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // It may already be closing.
+    }
+  }
+
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && stalePids.some(isProcessAlive)) {
+    await wait(100);
+  }
+  for (const pid of stalePids.filter(isProcessAlive)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+function releaseLauncherLock() {
+  try {
+    const ownerPid = Number.parseInt(fs.readFileSync(launcherLockPath, 'utf8').trim(), 10);
+    if (ownerPid === process.pid) fs.unlinkSync(launcherLockPath);
+  } catch {
+    // The next launcher can safely replace a stale or missing lock.
+  }
+}
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,6 +173,7 @@ function stopAllChildren() {
 
 function exitWith(code) {
   stopAllChildren();
+  releaseLauncherLock();
   setTimeout(() => {
     process.exit(code);
   }, 50).unref();
@@ -196,6 +294,8 @@ async function runDev() {
 }
 
 async function main() {
+  await replacePreviousLauncher();
+  await stopLegacyElectronInstances();
   const code = mode === 'electron' ? await runElectronOnly() : await runDev();
   exitWith(code);
 }

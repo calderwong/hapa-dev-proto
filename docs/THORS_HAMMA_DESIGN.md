@@ -86,6 +86,6 @@
 7.  [ ] **Polish:** Animations, Sounds, Neon.
 
 ## 5. Principles Applied
-- **Astros/Futuristic:** Terminology (Uplink, Scout, Forge). Visuals (Neon, Terminal).
+- **Hapa Neoblade/Futuristic:** Terminology (Uplink, Scout, Forge). Visuals (Neon, Terminal).
 - **Loot/RPG:** The URL isn't a link; it's a "Location" or "Dungeon" that drops "Loot" (Cards).
 - **Context:** The agents don't just summarize; they *contextualize* based on what the user is currently holding (Hand).

@@ -387,7 +387,7 @@ function applyFilters(cards: Card[], filters: Filters): Card[] {
 
 ## Design Principles Alignment
 
-### ASTROS Compliance
+### Hapa Neoblade Compliance
 
 - **Atmospheric**: Set cards with glowing borders, smooth hover states
 - **Sci-Fi**: Futuristic set badges, holographic merge animations
@@ -440,7 +440,7 @@ function applyFilters(cards: Card[], filters: Filters): Card[] {
 7. ✅ Merged sets resolve correctly to all member cards
 8. ✅ Original cards unchanged by all operations
 9. ✅ "View in Library" from pipeline shows new set
-10. ✅ UI follows ASTROS design principles
+10. ✅ UI follows Hapa Neoblade design principles
 
 ---
 

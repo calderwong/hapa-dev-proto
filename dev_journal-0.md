@@ -101,7 +101,7 @@
 **Est. Avg. Human Dev Time:** 0.75 hours
 
 ## Entry 9 – Profile Page & System Stats
-**Prompt:** "Create a plan for a 'Profile Page' accessible via the current 'Profile' icon... And then implement using Astros' paradigm and your design philosophy."
+**Prompt:** "Create a plan for a 'Profile Page' accessible via the current 'Profile' icon... And then implement using Hapa Neoblade paradigm and your design philosophy."
 
 **Summary of actions:**
 - **Backend:**
@@ -109,7 +109,7 @@
     - Implemented `get-system-stats` IPC to aggregate storage usage, card/wiki counts, and P2P connectivity status.
     - Added `getP2PStats` helper in `p2p.ts` to expose swarm peer count and public key.
 - **Frontend:**
-    - Created `src/pages/Profile.tsx` using Astro UXDS components (`rux-card`, `rux-input`, `rux-textarea`).
+    - Created `src/pages/Profile.tsx` using Hapa Neoblade components (`rux-card`, `rux-input`, `rux-textarea`).
     - Designed a dashboard layout featuring:
         - **Identity:** Avatar, Display Name, and "Neural Persona" context field.
         - **Network:** Live P2P swarm status and Public Key display.
@@ -1367,7 +1367,7 @@ Pets should now be correctly identified, filtered, and displayed in the Card Lib
         - Wired `pipeline:start` and `pipeline:advance` IPC handlers in `main.ts` and `preload.ts`.
         - Integrated `GoogleGenerativeAI` for the "Leo" step with a structured JSON prompt.
     - **Frontend:**
-        - Created `src/pages/Pipeline.tsx` with "Astros" aesthetic (Tracks for Leo/Thor/Conviction).
+        - Created `src/pages/Pipeline.tsx` with "Hapa Neoblade" aesthetic (Tracks for Leo/Thor/Conviction).
         - Added `/pipeline` route and sidebar navigation.
         - Implemented file drag-and-drop ingestion and real-time log streaming from the backend.
 
@@ -2102,10 +2102,10 @@ npm install mermaid html-to-image lucide-react
 **Summary of actions:**
 
 ### The Problem
-Used web search to find Astro UXDS icons. Search results said "extends Material Design icons." Assumed `schema`, `account-tree`, `insights` would work. None did.
+Used web search to find Hapa Neoblade icons. Search results said "extends Material Design icons." Assumed `schema`, `account-tree`, `insights` would work. None did.
 
 ### Root Cause
-Relied on secondary sources (web search) instead of primary source (Astro UXDS Icon Library page). Web search rankings are profit-optimized, not truth-optimized.
+Relied on secondary sources (web search) instead of primary source (Hapa Neoblade Icon Library page). Web search rankings are profit-optimized, not truth-optimized.
 
 ### Resolution
 - Found `timeline` works by trial

@@ -1,23 +1,18 @@
 import React, { Suspense } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import type { CardData } from '../components/Card3DViewer';
+import type { CardData } from '../components/Card3DViewer/Card3DViewer';
+import { createNexusFixtureDataset, type NexusFixtureIndexEntry } from '../components/Card3DViewer/fixtureDatasets';
 import { useNavigationHistory } from '../contexts/NavigationHistoryContext';
-import { useViewer3DStore } from '../components/Card3DViewer';
+import { useViewer3DStore } from '../components/Card3DViewer/viewer3DStore';
 import { MODE_CONFIG } from '../gravity/uiModes';
 import { useUiModeStore } from '../gravity/useUiModeStore';
+import { SendToNodeDialog } from '../components/p2p/SendToNodeDialog';
+import { useHand } from '../contexts/HandContext';
+import { useFormationControlPlane } from '../contexts/FormationControlPlaneContext';
 
 const Card3DViewer = React.lazy(() => import('../components/Card3DViewer/Card3DViewer').then((m) => ({ default: m.Card3DViewer })));
 
-type IndexEntry = {
-    cardId: string;
-    coreName?: string;
-    name?: string;
-    mediaKind?: string;
-    thumbnail?: string;
-    mediaLocalPath?: string;
-    parentCardId?: string;
-    createdAt?: string;
-};
+type IndexEntry = NexusFixtureIndexEntry;
 
 const CARD_LIBRARY_CORE_NAME = 'card-library';
 
@@ -26,6 +21,8 @@ const Nexus: React.FC = () => {
     const navigate = useNavigate();
     const [searchParams, setSearchParams] = useSearchParams();
     const navHistory = useNavigationHistory();
+    const hand = useHand();
+    const formationControl = useFormationControlPlane();
 
     const uiMode = useUiModeStore((s) => s.mode);
     const uiModeState = MODE_CONFIG[uiMode];
@@ -33,9 +30,16 @@ const Nexus: React.FC = () => {
     const viewMode = useViewer3DStore((s) => s.viewMode);
     const viewerFocusedCardId = useViewer3DStore((s) => s.focusedCardId);
     const resetView = useViewer3DStore((s) => s.resetView);
+    const setViewMode = useViewer3DStore((s) => s.setViewMode);
 
     const focusedCardId = searchParams.get('cardId') || undefined;
     const from = searchParams.get('from') || '/cards';
+    const requestedFixtureSize = React.useMemo(() => {
+        const raw = searchParams.get('fixture');
+        const parsed = raw ? Number(raw) : 0;
+        return parsed === 50 || parsed === 250 || parsed === 1000 ? parsed : null;
+    }, [searchParams]);
+    const forceFixtureAssetIssue = searchParams.get('assetfail') === '1';
 
     const [error, setError] = React.useState<string | null>(null);
     const [loading, setLoading] = React.useState(false);
@@ -47,6 +51,7 @@ const Nexus: React.FC = () => {
     const [indexHasMore, setIndexHasMore] = React.useState<boolean>(true);
     const [searchJobId, setSearchJobId] = React.useState<string | null>(null);
     const [searchLoading, setSearchLoading] = React.useState(false);
+    const [sendToNodeOpen, setSendToNodeOpen] = React.useState(false);
     const searchQueryRef = React.useRef<string>('');
 
     const prefetchedCardIdsRef = React.useRef<Set<string>>(new Set());
@@ -118,8 +123,18 @@ const Nexus: React.FC = () => {
 
     const loadIndexPage = React.useCallback(async (opts?: { reset?: boolean }) => {
         const api = (typeof window !== 'undefined' ? (window as any).electronAPI : null) as any;
-        if (!api?.nexusIndexPage) {
-            setError('Nexus requires the Electron backend (Phase 2 Nexus APIs missing).');
+        if (requestedFixtureSize || !api?.nexusIndexPage) {
+            const fixture = createNexusFixtureDataset(requestedFixtureSize || 50);
+            const entries = forceFixtureAssetIssue && fixture.entries.length > 0
+                ? fixture.entries.map((entry, index) => index === 0
+                    ? { ...entry, thumbnail: 'data:image/png;base64,not-a-valid-image' }
+                    : entry)
+                : fixture.entries;
+            setCardRecords(fixture.records);
+            setIndexEntries(entries);
+            setIndexCursor(null);
+            setIndexHasMore(false);
+            setError(null);
             return;
         }
 
@@ -151,7 +166,7 @@ const Nexus: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    }, [indexCursor, mergeIndexEntries, nexusSettings?.globalPageSize]);
+    }, [forceFixtureAssetIssue, indexCursor, mergeIndexEntries, nexusSettings?.globalPageSize, requestedFixtureSize]);
 
     const ensureCardRecord = React.useCallback(async (cardId?: string) => {
         const id = cardId ? String(cardId) : '';
@@ -222,6 +237,7 @@ const Nexus: React.FC = () => {
             thumbnail: e.thumbnail,
             mediaLocalPath: e.mediaLocalPath,
             parentCardId: e.parentCardId,
+            createdAt: e.createdAt,
             cardRecord: cardRecords[e.cardId],
         }));
     }, [indexEntries, cardRecords]);
@@ -348,6 +364,33 @@ const Nexus: React.FC = () => {
         navigate(qs ? `${dest}?${qs}` : dest);
     }, [from, focusedCardId, navHistory, navigate]);
 
+    const handleOpenCardInLibrary = React.useCallback((cardId: string) => {
+        void ensureCardRecord(cardId);
+        const q = new URLSearchParams();
+        q.set('cardId', String(cardId));
+        navigate(`/cards?${q.toString()}`);
+    }, [ensureCardRecord, navigate]);
+
+    const entityForCard = React.useCallback((card: CardData) => ({ schema: 'hapa.entity-ref.v1' as const, kind: 'card' as const, id: card.cardId, label: card.name || card.cardId, availability: 'available' as const, source: '3d-nexus' }), []);
+    const handleAddCardToHand = React.useCallback((card: CardData) => {
+        const accepted = hand.addCard({ cardId: card.cardId, name: card.name || card.cardId, thumbnail: card.thumbnail, mediaKind: card.mediaKind, createdAt: card.createdAt, source: '3d-nexus' });
+        if (!accepted) window.alert('Hand is full. The Nexus card was not removed or changed.');
+    }, [hand]);
+    const handleAddCardToDeck = React.useCallback((card: CardData) => {
+        const deckId = formationControl.handDeck.activeBySurface.overlay;
+        if (!deckId) return;
+        formationControl.addMemberToCollection(deckId, entityForCard(card));
+    }, [entityForCard, formationControl]);
+    const handleStageCard = React.useCallback((card: CardData) => {
+        if (!formationControl.activeFormationId) return;
+        formationControl.addEntityToFormation(formationControl.activeFormationId, entityForCard(card));
+    }, [entityForCard, formationControl]);
+    const handleRunCardBehavior = React.useCallback((card: CardData) => {
+        const adapterId = String((card as any)?.cardRecord?.behavior?.adapterId || (card as any)?.cardRecord?.behaviorAdapterId || '');
+        if (adapterId === 'inspect-lineage') { setViewMode('lineage'); return; }
+        if (adapterId === 'open-library') handleOpenCardInLibrary(card.cardId);
+    }, [handleOpenCardInLibrary, setViewMode]);
+
     if (error) {
         return (
             <div className="p-6 text-red-300 font-mono">
@@ -383,6 +426,21 @@ const Nexus: React.FC = () => {
                     focusedCardId={focusedCardId}
                     onCardSelect={handleCardSelect}
                     onClose={handleClose}
+                    onOpenCardInLibrary={handleOpenCardInLibrary}
+                    onAddCardToHand={handleAddCardToHand}
+                    onAddCardToDeck={formationControl.handDeck.activeBySurface.overlay ? handleAddCardToDeck : undefined}
+                    onStageCardInFormation={formationControl.activeFormationId ? handleStageCard : undefined}
+                    onSendCardToNode={() => setSendToNodeOpen(true)}
+                    onRunCardBehavior={handleRunCardBehavior}
+                    onOpenCardAction={(card, action) => {
+                        if (action === 'wormhole') navigate(`/wormhole?cardId=${encodeURIComponent(card.cardId)}`);
+                        else navigate(`/cards?cardId=${encodeURIComponent(card.cardId)}&action=${encodeURIComponent(action)}`);
+                    }}
+                    onDetachCardFromFormation={formationControl.activeFormationId && formationControl.formations[formationControl.activeFormationId]?.members.some((member) => member.entity.id === effectiveFocusedCardId) ? (card) => formationControl.removeEntityFromFormation(formationControl.activeFormationId!, card.cardId) : undefined}
+                    onPromoteSavedConstellation={(item) => {
+                        const id = formationControl.promoteNexusConstellation(item);
+                        navigate(`/formations?formationId=${encodeURIComponent(id)}`);
+                    }}
                     onSearchQueryChange={handleViewerSearchChange}
                     isSearching={searchLoading}
                     onRequestMoreGlobal={() => {
@@ -415,6 +473,17 @@ const Nexus: React.FC = () => {
 
                         <button
                             type="button"
+                            onClick={() => setSendToNodeOpen(true)}
+                            disabled={!effectiveFocusedCardId}
+                            className={`rounded-md border font-mono text-[10px] uppercase tracking-[0.22em] transition-all text-purple-200 border-purple-500/30 bg-gray-900/60 hover:bg-purple-500/10 hover:border-purple-300/50 disabled:cursor-not-allowed disabled:opacity-40 ${hudCompact ? 'px-2 py-1' : 'px-3 py-1.5'}`}
+                            title="Send focused card to a trusted node"
+                            data-p2p-send-focused-card
+                        >
+                            SEND
+                        </button>
+
+                        <button
+                            type="button"
                             onClick={() => resetView()}
                             className={`rounded-md border font-mono text-[10px] uppercase tracking-[0.22em] transition-all text-cyan-200 border-cyan-500/30 bg-gray-900/60 hover:bg-cyan-500/10 hover:border-cyan-300/50 ${hudCompact ? 'px-2 py-1' : 'px-3 py-1.5'}`}
                             title="Reset View"
@@ -423,6 +492,12 @@ const Nexus: React.FC = () => {
                         </button>
                     </div>
                 </div>
+                <SendToNodeDialog
+                    open={sendToNodeOpen && !!effectiveFocusedCardId}
+                    onClose={() => setSendToNodeOpen(false)}
+                    selection={{ cardIds: effectiveFocusedCardId ? [effectiveFocusedCardId] : [] }}
+                    title={`Send ${focusedCardName || 'focused card'} to node`}
+                />
             </>
         </Suspense>
     );

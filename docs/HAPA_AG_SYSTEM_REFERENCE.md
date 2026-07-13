@@ -44,7 +44,7 @@ Hapa AG is an **Electron desktop application** that serves as a local-first AI w
 |-------|------------|
 | **Runtime** | Electron 39 |
 | **Frontend** | React 19, TypeScript 5.9, Vite 7 |
-| **Styling** | Tailwind CSS, Astro UXDS components |
+| **Styling** | Tailwind CSS, Hapa Neoblade components |
 | **AI - Cloud** | Google Gemini/Vertex AI, OpenAI API |
 | **AI - Local** | llama.cpp (OpenAI-compatible API) |
 | **Storage** | Hypercore (append-only logs), electron-store |

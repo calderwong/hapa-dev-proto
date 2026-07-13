@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import { appendToCore, createCore, getCoreLength, readCore } from './p2p';
 import { getPersistence } from './persistence';
+import { hapaLtxNodeListJobs, isHapaLtxNodeConfigured } from './hapa-ltx-node-client';
 
 const CARD_LIBRARY_CORE_NAME = 'card-library';
 const TASK_LOG_CORE_NAME = 'card-loop-queue-tasks';
@@ -1056,6 +1057,24 @@ class CardLoopQueue {
 	      return null;
 	    };
 
+	    const activeLocalLtxJobCardIds = new Set<string>();
+	    try {
+	      if (isHapaLtxNodeConfigured()) {
+	        const jobsResult = await hapaLtxNodeListJobs().catch(() => null);
+	        if (jobsResult && Array.isArray(jobsResult.jobs)) {
+	          for (const job of jobsResult.jobs) {
+	            if (job.status === 'running' || job.status === 'pending') {
+	              const metadata = job.request?.metadata;
+	              const cardId = metadata?.cardId || metadata?.parentCardId || metadata?.imageId;
+	              if (cardId) activeLocalLtxJobCardIds.add(String(cardId).trim());
+	            }
+	          }
+	        }
+	      }
+	    } catch {
+	      // Ignore if node is down/not responding
+	    }
+
 	    const entries = await loadAllIndexEntries();
 	    for (const entry of entries) {
       try {
@@ -1099,6 +1118,18 @@ class CardLoopQueue {
             coreName: latest.coreName || entry.coreName,
             reason: 'no-local-image',
             detail: imagePath || 'missing',
+          });
+          continue;
+        }
+
+        if (activeLocalLtxJobCardIds.has(entry.cardId)) {
+          skippedAlreadyQueued += 1;
+          breakdown.alreadyQueued += 1;
+          pushDebugSample(breakdown, {
+            cardId: entry.cardId,
+            coreName: latest.coreName || entry.coreName,
+            reason: 'already-queued',
+            detail: 'active-ltx-node-job',
           });
           continue;
         }

@@ -197,6 +197,6 @@ When icons disappear:
 6. [ ] Clear Vite cache and restart
 
 ## Related Memory
-- **ASTROS Design Philosophy:** Dark theme, sci-fi aesthetic, custom UI
+- **Hapa Neoblade Design System:** Dark theme, sci-fi aesthetic, custom UI
 - **Never use native alerts:** Always use themed Toast/Modal components
 - **RUX_ICONS_PATH:** Set to `/icons/` for icon resolution

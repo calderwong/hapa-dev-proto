@@ -19,7 +19,6 @@ import type { PortalColorMode } from '../../contexts/DragCanvasContext';
 interface VirtualCardGridProps {
   cards: CardIndexEntry[];
   onCardClick?: (card: CardIndexEntry, event: React.MouseEvent) => void;
-  onCardDragStart?: (event: React.DragEvent, card: CardIndexEntry) => void;
   selectedCardId?: string | null;
   renderCard: (card: CardIndexEntry, index: number) => React.ReactNode;
   getPortalColorMode?: (card: CardIndexEntry) => PortalColorMode | undefined;
@@ -33,10 +32,20 @@ interface VirtualCardGridProps {
   hasMore?: boolean;
 }
 
+// Hapa Card vocabulary (dg27-adopt-devproto-cards): map load states to the standard
+// data-state verbs from hapa-card.css (channeling = materializing, idle = at rest).
+const toHapaState = (state: QueuedCard['state'], isSelected: boolean): string => {
+  if (isSelected) return 'selected';
+  if (state === 'skeleton' || state === 'fetching' || state === 'revealing') return 'channeling';
+  return 'idle';
+};
+
 // Skeleton placeholder component
 const CardSkeleton: React.FC<{ onClick?: () => void }> = ({ onClick }) => (
   <div
     className="card-skeleton rounded-lg aspect-[3/4] cursor-pointer"
+    data-granularity="standard"
+    data-state="channeling"
     onClick={onClick}
   >
     <div className="h-full flex flex-col">
@@ -59,7 +68,8 @@ const CardWithReveal: React.FC<{
   animatedCards: Set<string>;
   reduceMotion: boolean;
   revealDurationScale: number;
-}> = ({ queuedCard, card, children, onPrioritize, animatedCards, reduceMotion, revealDurationScale }) => {
+  isSelected?: boolean;
+}> = ({ queuedCard, card, children, onPrioritize, animatedCards, reduceMotion, revealDurationScale, isSelected = false }) => {
   const { state, tier } = queuedCard;
   const cardId = card?.cardId || queuedCard.cardId || '';
 
@@ -98,7 +108,12 @@ const CardWithReveal: React.FC<{
   );
 
   return (
-    <div className={animClass} style={shouldAnimate ? { animationDuration: `${animDurationMs}ms` } : undefined}>
+    <div
+      className={animClass}
+      data-granularity="standard"
+      data-state={toHapaState(state, isSelected)}
+      style={shouldAnimate ? { animationDuration: `${animDurationMs}ms` } : undefined}
+    >
       {children}
     </div>
   );
@@ -107,7 +122,6 @@ const CardWithReveal: React.FC<{
 export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
   cards,
   onCardClick,
-  onCardDragStart,
   selectedCardId,
   renderCard,
   getPortalColorMode,
@@ -436,13 +450,12 @@ export const VirtualCardGrid: React.FC<VirtualCardGridProps> = ({
                   animatedCards={animatedCardsRef.current}
                   reduceMotion={prefersReducedMotion}
                   revealDurationScale={revealDurationScale}
+                  isSelected={selectedCardId === card.cardId}
                 >
                   <DraggableGridCard
                     card={card}
                     renderPreview={RenderPreview}
                     onClick={(e) => onCardClick?.(card, e)}
-                    draggable={!!onCardDragStart}
-                    onDragStart={(e) => onCardDragStart?.(e, card)}
                     portalColorMode={getPortalColorMode?.(card)}
                     className={`
                       group relative bg-gray-900/40 border-2 rounded-lg

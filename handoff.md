@@ -1,12 +1,26 @@
 # Hapa Node – AI Agent Handoff
 
-_Last updated: 2025‑11‑29_
+_Last updated: 2026-06-28_
+
+## Current Source-Truth Addendum
+
+This file contains older orientation material. For current shipped behavior and safety contracts, prefer `README.md`, `AGENTS.md`, `hapa-node.json`, `docs/HAPA_APP_STATE_SNAPSHOT.md`, and `docs/SOURCE_TRUTH_RECONCILIATION.md`.
+
+Current verification from the June 28, 2026 board-drain pass:
+
+- `npm test`: 77 total, 75 pass, 2 skipped for the known better-sqlite3 ABI mismatch in this runner.
+- `npm run typecheck`: passed.
+- `npx tsc -p electron/tsconfig.json --noEmit`: passed.
+- `npx vite build`: passed with existing non-stale gif/grid-pattern/large-chunk warnings.
+- `npm audit --omit=dev --json`: 0 production vulnerabilities.
+
+Older design claims below are design history unless they link to current code/tests or the reconciliation note.
 
 This document is an orientation for an AI coding agent dropped into this repo **with no prior context**. It explains:
 
 - What this project is and how it’s structured.
 - Key features (especially **Wormhole** and **Card Library**).
-- How **Astro UXDS** is being integrated.
+- How **Hapa Neoblade** is being integrated.
 - Conventions and files you should respect.
 - Suggested areas to focus on next.
 
@@ -25,7 +39,7 @@ This repo is the **Hapa Node** desktop app:
   - **Gemini** (`@google/generative-ai` via REST from Electron).
   - **OpenAI** Chat and audio realtime.
   - **Local llama.cpp** server (OpenAI‑compatible HTTP API).
-- Has an evolving **design system** story: originally Tailwind + custom components; now gradually integrating **Astro UXDS Web Components**.
+- Has an evolving **design system** story: originally Tailwind + custom components; now gradually integrating **legacy AstroUXDS compatibility components (new work: Hapa Neoblade)**.
 
 You are working in TypeScript on both Electron and React sides.
 
@@ -162,13 +176,13 @@ This is the canonical Wormhole UI (Tailwind-based).
 
 ---
 
-## 4. Astro UXDS Integration
+## 4. Hapa Neoblade Integration
 
-We are **mid‑migration** from a Tailwind+custom UI to an **Astro UXDS**-aligned UI.
+We are **mid‑migration** from a Tailwind+custom UI to an **Hapa Neoblade**-aligned UI.
 
 ### 4.1 What’s already integrated
 
-- **Astro Web Components package**: `@astrouxds/astro-web-components` installed.
+- **Legacy adapter package**: `@astrouxds/astro-web-components` installed.
 - **Setup:** `src/astro/setupAstro.ts`
   - Imports defineCustomElements and Astro’s base CSS.
   - `setupAstro()` is called in `src/main.tsx`.
@@ -206,7 +220,7 @@ These files are part of the user’s meta‑tracking. **Do not modify them unles
 - `dev_journal.md` (expected) – running log of prompts and steps; keep it up to date when asked.
 - `README.md` – high‑level overview; keep in sync when major features change.
 - `wormhole_frd.md` – **functional requirements document** for Wormhole. Treat this as the source of truth when making Wormhole changes.
-- `ASTRO_UXDS_NOTES.md` – notes and integration plan for Astro UXDS.
+- `ASTRO_UXDS_NOTES.md` – notes and integration plan for Hapa Neoblade.
 
 ### 5.3 Git & storage
 
