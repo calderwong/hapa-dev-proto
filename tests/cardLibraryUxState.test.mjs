@@ -56,7 +56,7 @@ test('Card Library UX state distinguishes filtered empty results from backend em
   assert.equal(filtered.label, 'No Matches');
   assert.deepEqual(filtered.actions, ['clearFilters', 'retry']);
   assert.equal(unfiltered.label, 'Memory Core Empty');
-  assert.deepEqual(unfiltered.actions, ['retry', 'rebuildProjection']);
+  assert.deepEqual(unfiltered.actions, ['retry', 'useLocalFallback', 'rebuildProjection', 'openDiagnostics']);
 });
 
 test('Card Library UX state reports backend provenance for ready searches', () => {

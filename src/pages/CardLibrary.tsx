@@ -2394,7 +2394,8 @@ const CardLibrary: React.FC = () => {
             try {
                 setLoading(true);
                 await window.electronAPI?.persistenceRebuildCardLibraryIndex?.();
-                await loadCards(selected?.cardId || null);
+                setLibraryBackendPreference('local');
+                await loadCards(selected?.cardId || null, 'local');
             } finally {
                 setLoading(false);
             }

@@ -296,7 +296,11 @@ export const searchCardLibraryOverwind = async (
   const result = await fetchEndpoint(fetchImpl, endpointUrl(config.baseUrl, `/v1/cards/search?${params}`), { ...config, timeoutMs: Math.max(config.timeoutMs, 1000) }, token, Date.now);
   if (!result.ok || !result.body || typeof result.body !== 'object') throw new Error(result.error || 'overwind_search_failed');
   const body = result.body as any;
-  const items = (Array.isArray(body.items) ? body.items : []).map((item: any) => ({
+  const rawItems = Array.isArray(body.items) ? body.items : [];
+  if (body.authorization_filtered === true && rawItems.length === 0 && Number(body.origin_watermark) > 0) {
+    throw new Error('overwind_authorization_filtered_empty_page');
+  }
+  const items = rawItems.map((item: any) => ({
     id: item.card_id, cardId: item.card_id, masterCardId: item.card_id, name: item.title || item.card_id,
     title: item.title || '', summary: item.summary || '', cardType: item.card_type || 'unknown', masterTypeName: item.card_type || 'unknown',
     source: item.source, sourceGroups: item.source ? [item.source] : [], tags: Array.isArray(item.tags) ? item.tags : [],

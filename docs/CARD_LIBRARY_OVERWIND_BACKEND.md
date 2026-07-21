@@ -70,6 +70,8 @@ The probe runs fast service checks in parallel after config resolution so it sta
 
 When Overwind cannot be reached, the response is labeled `local-stale` / `bounded_stale_local_fallback`, includes the failure reason and stale timestamp, and advertises a reversible one-day bounded fallback policy.
 
+Dev Proto is the local operator workbench and uses a scoped `read_all_cards` identity claim for Card Library reads. This exposes every acknowledged Card without granting relay authority or expanding Dev Proto writes beyond its own origin. An authorization-filtered zero page at a nonzero Overwind watermark is treated as a backend failure and falls back to SQLite. **Rebuild** reopens the rebuilt local projection explicitly, and the empty state always exposes **Use Local**.
+
 ## Debug API
 
 When the opt-in Debug API is running, the token-gated status wrapper is:

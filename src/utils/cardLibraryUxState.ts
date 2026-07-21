@@ -83,7 +83,7 @@ export const getCardLibraryUxState = (input: CardLibraryUxStateInput): CardLibra
       tone: 'empty',
       label: 'Memory Core Empty',
       detail: 'No cards are available from the current backend.',
-      actions: ['retry', 'rebuildProjection'],
+      actions: ['retry', 'useLocalFallback', 'rebuildProjection', 'openDiagnostics'],
     };
   }
 

@@ -6,6 +6,7 @@ import {
   getCardLibraryLocalFallbackReason,
   getCardLibraryOverwindConfig,
   makeCardLibraryQueryBackendFields,
+  searchCardLibraryOverwind,
 } from '../electron/card-library-overwind.ts';
 
 const jsonResponse = (body, status = 200) => ({
@@ -218,5 +219,26 @@ test('Card Library query metadata reports backend, cache state, fallback reason,
       fallbackReason: 'overwind_search_not_active_for_nexus_index_page',
       latencyMs: 45,
     },
+  );
+});
+
+test('Card Library rejects an authorization-filtered false-empty Overwind page', async () => {
+  const { fetchImpl } = makeFetch({
+    '/v1/cards/search': {
+      ok: true,
+      items: [],
+      total: 0,
+      authorization_filtered: true,
+      origin_watermark: 12995,
+      projection_watermarks: { 'elasticsearch-card-index': 12995 },
+    },
+  });
+
+  await assert.rejects(
+    searchCardLibraryOverwind(
+      { query: '', limit: 120, sortBy: 'newest', filters: {} },
+      { env: { HAPA_CARD_LIBRARY_OVERWIND_TOKEN: 'dev-proto-token' }, fetchImpl },
+    ),
+    /overwind_authorization_filtered_empty_page/,
   );
 });
