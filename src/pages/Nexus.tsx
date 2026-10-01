@@ -454,6 +454,7 @@ const Nexus: React.FC = () => {
                         className={`pointer-events-auto flex items-center gap-3 rounded-xl border border-cyan-500/25 bg-gray-950/35 backdrop-blur-md shadow-[0_0_18px_rgba(34,211,238,0.10)] transition-opacity ${hudPaddingClass}`}
                         style={{ opacity: hudOpacity }}
                     >
+                        <button className="rounded-md border border-cyan-500/30 px-3 py-1.5 font-mono text-[10px] uppercase text-cyan-200 hover:bg-cyan-500/10" onClick={() => navigate('/nexus/capabilities')}>Capabilities Map</button>
                         <div className="text-[10px] font-mono uppercase tracking-[0.22em] text-gray-300 flex items-center gap-2 max-w-[360px]">
                             <span className="text-gray-500">FOCUS:</span>
                             <span

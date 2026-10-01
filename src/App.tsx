@@ -45,6 +45,7 @@ import Formations from './pages/Formations';
 import { loadNexusRoute, scheduleIdleNexusPrefetch } from './nexusRouteLoader';
 
 const Nexus = lazy(loadNexusRoute);
+const CapabilitiesMap = lazy(() => import('./pages/CapabilitiesMap'));
 
 const NexusRouteFallback = () => (
     <div
@@ -100,6 +101,7 @@ function App() {
                     <Route path="healing" element={<MediaHealing />} />
                     <Route path="master" element={<MasterDashboard />} />
                     <Route path="atlas" element={<AtlasDashboard />} />
+                    <Route path="nexus/capabilities" element={<Suspense fallback={<NexusRouteFallback />}><CapabilitiesMap /></Suspense>} />
                     <Route path="hermes" element={<HermesWorkSurface />} />
                     <Route path="hapa-card-quest" element={<HapaCardQuest />} />
                     <Route path="tarot-draw" element={<TarotDraw />} />

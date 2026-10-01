@@ -28,6 +28,16 @@
     }
   },
   "interfaces": {
+    "capabilitiesMap": {
+      "type": "local-source-projection",
+      "rendererRoute": "/nexus/capabilities",
+      "renderer": "src/pages/CapabilitiesMap.tsx",
+      "cli": "node scripts/hapa-capabilities.mjs",
+      "outputSchema": "hapa.capabilities-map.v1",
+      "reference": "docs/HAPA_CAPABILITIES_MAP.md",
+      "runtimeClaims": "unknown until owning proof verified",
+      "writes": "dry-run by default; source-backed deduplicated appendEvent only"
+    },
     "desktop": {
       "type": "electron",
       "renderer": "src/main.tsx",

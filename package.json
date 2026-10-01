@@ -26,7 +26,9 @@
     "card-library:visual-qa": "node scripts/card-library-visual-qa.mjs",
     "card-rates:export": "node scripts/export-card-rates-ledger.mjs",
     "rebuild:native": "electron-builder install-app-deps",
-    "postinstall": "electron-builder install-app-deps"
+    "postinstall": "electron-builder install-app-deps",
+    "capabilities:audit": "node scripts/hapa-capabilities.mjs audit --dry-run --output public/capability-map.local.json",
+    "test:capabilities": "node --test tests/capability-map.test.mjs"
   },
   "dependencies": {
     "@astrouxds/astro-web-components": "^7.27.0",

@@ -504,3 +504,7 @@ Main local-first Electron/React Hapa operator app for cards, chat/workspace flow
 - Prefer loopback/local operation first; expose network services only with explicit auth and operator intent.
 - When this node produces artifacts for another node, record enough provenance for the receiving node or wiki page to recover the source path, command, prompt, or API request.
 - Keep `README.md`, `LICENSE`, `NOTICE.md` where applicable, and repo-local screenshots current as the node evolves.
+
+### Silicon Nexus capability audit
+
+Open `#/nexus/capabilities` for the partial source-backed Capabilities Map. Run `npm run capabilities:audit` to refresh the private projection; see [ownership, rule coverage and safe maintenance](docs/HAPA_CAPABILITIES_MAP.md). Declared operations do not imply runtime availability.
