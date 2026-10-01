@@ -507,4 +507,4 @@ Main local-first Electron/React Hapa operator app for cards, chat/workspace flow
 
 ### Silicon Nexus capability audit
 
-Open `#/nexus/capabilities` for the partial source-backed Capabilities Map. Run `npm run capabilities:audit` to refresh the private projection; see [ownership, rule coverage and safe maintenance](docs/HAPA_CAPABILITIES_MAP.md). Declared operations do not imply runtime availability.
+Open `#/nexus/capabilities` for the partial source-backed Capabilities Map. Run `npm --prefix ../hapa-capability-explorer run capabilities:audit` to refresh the private projection; see [ownership, rule coverage and safe maintenance](docs/HAPA_CAPABILITIES_MAP.md). Declared operations do not imply runtime availability.

@@ -29,14 +29,14 @@
   },
   "interfaces": {
     "capabilitiesMap": {
-      "type": "local-source-projection",
+      "type": "standalone-entry-point",
       "rendererRoute": "/nexus/capabilities",
       "renderer": "src/pages/CapabilitiesMap.tsx",
-      "cli": "node scripts/hapa-capabilities.mjs",
+      "externalUi": "http://127.0.0.1:5198/#/nexus/capabilities",
       "outputSchema": "hapa.capabilities-map.v1",
       "reference": "docs/HAPA_CAPABILITIES_MAP.md",
       "runtimeClaims": "unknown until owning proof verified",
-      "writes": "dry-run by default; source-backed deduplicated appendEvent only"
+      "writes": "none; owning standalone CLI controls audit proposals"
     },
     "desktop": {
       "type": "electron",
