@@ -1,4 +1,5 @@
 import React, { Suspense } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { CardData } from '../components/Card3DViewer/Card3DViewer';
 import { createNexusFixtureDataset, type NexusFixtureIndexEntry } from '../components/Card3DViewer/fixtureDatasets';
@@ -454,7 +455,7 @@ const Nexus: React.FC = () => {
                         className={`pointer-events-auto flex items-center gap-3 rounded-xl border border-cyan-500/25 bg-gray-950/35 backdrop-blur-md shadow-[0_0_18px_rgba(34,211,238,0.10)] transition-opacity ${hudPaddingClass}`}
                         style={{ opacity: hudOpacity }}
                     >
-                        <button className="rounded-md border border-cyan-500/30 px-3 py-1.5 font-mono text-[10px] uppercase text-cyan-200 hover:bg-cyan-500/10" onClick={() => navigate('/nexus/capabilities')}>Capabilities Map</button>
+                        {createPortal(<a className="rounded-md border border-cyan-500/30 px-3 py-1.5 font-mono text-[10px] uppercase text-cyan-200 hover:bg-cyan-500/10" style={{position: 'fixed', right: 16, bottom: 64, zIndex: 2147483000, background: '#050914'}} href="http://127.0.0.1:5198/#/nexus/capabilities">Capabilities Map</a>, document.body)}
                         <div className="text-[10px] font-mono uppercase tracking-[0.22em] text-gray-300 flex items-center gap-2 max-w-[360px]">
                             <span className="text-gray-500">FOCUS:</span>
                             <span
