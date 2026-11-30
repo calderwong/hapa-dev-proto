@@ -30,6 +30,7 @@ test('build order, root provider, and shim removal criteria are documented', asy
   const main = await readFile(new URL('src/main.tsx', root), 'utf8');
   const shims = await readFile(new URL('docs/OVERCARD_COMPATIBILITY_SHIMS.md', root), 'utf8');
   assert.equal(packageJson.dependencies['@hapa/overcard'], 'file:../hapa-overcard');
+  assert.equal(packageJson.scripts['overcard:build'], 'npm --prefix ../hapa-overcard run build');
   assert.match(packageJson.scripts.prebuild, /overcard:build/);
   assert.match(packageJson.scripts.pretypecheck, /overcard:build/);
   assert.match(main, /<OvercardProvider/);

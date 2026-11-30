@@ -20,7 +20,7 @@ The visible runtime Header now mounts `src/overcard/DevProtoHeaderHand.tsx`, whi
 
 - Add shared behavior only in `/Users/calderwong/Desktop/hapa-overcard`.
 - Electron host startup may retain a thin Dev Proto configuration facade, but server, repository, CORS/origin policy, discovery, probing, and legacy host-file migration must come from `@hapa/overcard/host`.
-- Build the canonical package before Dev Proto typechecking or bundling (`npm run overcard:build`).
+- Build the canonical package before Dev Proto typechecking or bundling (`npm run overcard:build`). Place the canonical Overcard checkout at `../hapa-overcard`, which is also the npm source dependency path. Install that checkout’s dependencies before building. Packaged releases use the separately pinned artifact in `overcard-release.lock.json`.
 - Import browser code from `@hapa/overcard/core`, `@hapa/overcard/react`, or `@hapa/overcard/host/client`; never import the Node host server into the renderer.
 - Keep discovery separate from authorization. A compatible node or advertised slot is not automatically trusted or authorized.
 - Remove a shim only after the listed criteria are recorded on the implementation board with verification evidence.
