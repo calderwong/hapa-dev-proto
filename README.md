@@ -306,3 +306,14 @@ git lfs pull
 
 [Open the Hapa Node Atlas demo](https://calderwong.github.io/hapa-node-atlas/)
 <!-- HAPA_NODE_ATLAS_DEMO:END -->
+
+
+## Maintainer checks
+
+See the [agent guide](AGENTS.md) for verification steps and data boundaries. The [manifest](hapa-node.json) identifies this project. A checkout alone does not start a service.
+
+## Interface coverage
+
+| Capability | UI | API | CLI | Data source | Authorization | Verification | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Review the public Electron and React Hapa AG workbench | Electron workbench | Provider calls require configuration | Type checking only for this check | Isolated profile | Public examples only | [Scoped check](AGENTS.md#verification) | Public prototype |
