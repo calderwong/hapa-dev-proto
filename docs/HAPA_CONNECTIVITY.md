@@ -25,7 +25,7 @@ This repo is a user-facing Hapa app surface that should link back to the shared 
 
 ## Writes To
 
-- Source-safe docs, schemas, manifests, or small fixtures that can pass publication preflight.
+- Source-safe docs, schemas, manifests, or small fixtures without keys or runtime data.
 - User-facing build artifacts only when they are intentionally release assets; generated caches stay ignored.
 - Append-only Overwatch Kanban status/evidence events through the local token-gated Debug API when `HAPA_OVERWATCH_KANBAN_ROOT` points at the board root.
 
@@ -55,32 +55,20 @@ This repo is a user-facing Hapa app surface that should link back to the shared 
 - `$HAPA_VAULT_ROOT`: private companion root for heavy assets, runtime DBs, generated media, and relation exports.
 - Board writeback safety: the app may append Kanban events, but must not mutate credentials, runtime DBs, Hypercore state, generated media, source assets, or arbitrary files through that channel.
 
-## Publication Boundary
+## What goes to GitHub
 
-- Publication strategy: `prepublish_secret_filename_review_required`
-- Publication wave: `blocked`
-- Current assembly gate: `git_submodule_after_remote_review`
-
-Source code, docs, schemas, and tiny fixtures are Git candidates after preflight. Runtime DBs, WAL/SHM files, local tokens, generated media, model weights, logs, app bundles, and vault exports stay out of public Git and should be represented by pointer manifests or rebuild instructions.
-
-## Open Gates
-
-- Resolve publication hold before public assembly or push.
-- Use clean import, approved history rewrite, private archive, or local-only policy for old history.
-- Review 1191 dirty working-tree entries before pinning.
+Code and documentation always sync, at once and without a question, to a public home as well as to a private one. Runtime
+databases, WAL/SHM files, tokens, generated media, model weights, logs, app bundles and vault exports are data: they stay out of
+Git unless `.hapa/sync.json` says otherwise, and are represented by pointers or rebuild instructions. The rule: [Code, documentation and data](https://github.com/calderwong/hapa/blob/main/docs/CODE_DOCS_AND_DATA.md).
 
 ## Safe Next Commands
 
 - `git status --short`
-- `Review the publication hold decision matrix before public release.`
-- `Use a clean import or approved history strategy before creating a public remote.`
-- `Commit only intentional docs/source changes after reviewing the dirty worktree.`
-- `Run gitleaks/history scan before public release.`
-- `Do not move repos, create remotes, push, purge, copy heavy assets, or rewrite history without the matching approval gate.`
+- `git push` after every commit
 
 ## Verification
 
-Run the fastest local checks that exist for this repo before publication or assembly:
+Run the fastest local checks that exist for this repo before a commit:
 
 ```bash
 git status --short

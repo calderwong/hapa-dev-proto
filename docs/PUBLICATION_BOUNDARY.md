@@ -31,8 +31,8 @@ Represent companion material with a vault manifest, content hash, source citatio
 ## Publication Position
 
 - Current HEAD is positioned as a source package once final archive/gitleaks checks pass; generated renderer files are ignored and not tracked.
-- Existing public remote/history remains a separate history-hold decision; use clean import or approved history strategy before public release if old history is not cleared.
-- Do not push, rewrite history, move heavy assets, copy DBs, or start Hypercore transfers without the matching operator gate.
+- An old history that holds private data is neither pushed nor rewritten: its present content goes out as a new commit on top of what GitHub has.
+- Code and documentation sync to GitHub with every commit, without a gate. What is listed as excluded above is data and stays. The rule: [Code, documentation and data](https://github.com/calderwong/hapa/blob/main/docs/CODE_DOCS_AND_DATA.md). Rewriting history, moving heavy assets, copying databases and Hypercore transfers still need a word.
 
 ## Verification
 
