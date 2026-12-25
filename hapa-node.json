@@ -1,6 +1,6 @@
 {
   "id": "hapa-dev-proto",
-  "name": "hapa-dev-proto",
+  "name": "Hapa AG",
   "displayName": "Hapa Dev Proto",
   "productName": "Hapa AG",
   "version": "0.0.0",
@@ -46,10 +46,16 @@
     },
     "debugApi": {
       "type": "loopback-http",
-      "enabledBy": ["HAPA_DEBUG_API=1", "--debug-api"],
+      "enabledBy": [
+        "HAPA_DEBUG_API=1",
+        "--debug-api"
+      ],
       "bind": "127.0.0.1",
       "auth": "bearer-token",
-      "methods": ["GET", "POST"],
+      "methods": [
+        "GET",
+        "POST"
+      ],
       "reference": "docs/reference/HAPA_NODE_API_REFERENCE.md"
     },
     "hermesHarness": {
@@ -92,7 +98,13 @@
     "overwindCardSubscriber": {
       "type": "authenticated-snapshot-delta-subscriber",
       "subscriberId": "hapa-dev-proto-atlas",
-      "normalReads": ["search", "hydrate", "history", "comments", "lineage"],
+      "normalReads": [
+        "search",
+        "hydrate",
+        "history",
+        "comments",
+        "lineage"
+      ],
       "atlasProjection": "fixed-watermark snapshot plus acknowledged cursor deltas",
       "offlinePolicy": "bounded local-stale projection; never labeled acknowledged truth",
       "reference": "docs/DEV_PROTO_OVERWIND_SUBSCRIBER_CUTOVER.md"
@@ -107,8 +119,8 @@
     "local GGUF model files and llama.cpp server paths",
     "Hypercore card-library and related app cores",
     "read-only Hapa Second Brain turn-skill clusters and exemplar links over an identity-verified loopback API",
-    "Hapa ecosystem docs, node manifests, and wiki context"
-    ,"Overwind authoritative Card search, hydration, history, comments, lineage, snapshots, and deltas"
+    "Hapa ecosystem docs, node manifests, and wiki context",
+    "Overwind authoritative Card search, hydration, history, comments, lineage, snapshots, and deltas"
   ],
   "writesTo": [
     "local card-library state",
@@ -155,5 +167,6 @@
     "projectId": "hapa-app-hapa-dev-proto",
     "eventLog": "$HAPA_OVERWATCH_KANBAN_ROOT/data/hapa-app-hapa-dev-proto/events.ndjson",
     "recordOwner": "hapa-overwatch-kanban"
-  }
+  },
+  "intention": "Maintain the public Electron and React Hapa AG workbench."
 }

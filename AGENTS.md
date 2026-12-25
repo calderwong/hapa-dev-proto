@@ -84,3 +84,18 @@ Whenever an agent picks up, resumes, or receives a handoff for a new application
 2. Confirm the intended app root and repository boundary. Every new standalone app MUST be initialized as its own Git repository before implementation files are created. If the app intentionally belongs in a monorepo, verify that the app path is tracked by that repository before implementation; do not create an accidental nested repository.
 3. Inspect `git status --short --branch`, then establish or update the app README and `AGENTS.md` so Hapa standards remain visible inside the repository.
 4. Record the standards review and verified repository root in the task, handoff, session note, or append-only board evidence.
+
+# Working on Hapa AG
+
+Read the [project guide](README.md) and inspect the files in this checkout before making changes. The [Hapa front door](https://github.com/calderwong/hapa) describes shared conventions.
+
+## Scope
+
+This edition covers the public Electron and React Hapa AG workbench.
+
+
+Inspect the renderer and Electron entry points together. Run `npm run typecheck` and `npm run lint` after installing dependencies. Use a throwaway profile for UI checks. Confirm that missing providers fail visibly.
+
+## Data and ownership
+
+Keep provider credentials, transcripts, user profiles and local databases outside this edition. Native work and screened releases may have different histories. Do not replace one with the other. Preserve unrelated edits. Keep credentials, private records and generated working data out of Git. Report what you checked, what changed and any steps you could not verify.

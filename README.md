@@ -510,3 +510,24 @@ Main local-first Electron/React Hapa operator app for cards, chat/workspace flow
 Open `#/nexus/capabilities` for the partial source-backed Capabilities Map. Run `npm --prefix ../hapa-capability-explorer run capabilities:audit` to refresh the private projection; see [ownership, rule coverage and safe maintenance](docs/HAPA_CAPABILITIES_MAP.md). Declared operations do not imply runtime availability.
 
 See the [source documentation index](docs/INDEX.md) for custody, connectivity and the Capability Explorer handoff.
+
+<!-- HAPA_NODE_ATLAS_DEMO:START -->
+## See It In Action
+
+<a href="https://calderwong.github.io/hapa-node-atlas/">
+  <img src="https://calderwong.github.io/hapa-node-atlas/assets/atalas-hero-loop-poster.jpg" alt="Hapa Node Atlas live demo" width="360">
+</a>
+
+[Open the Hapa Node Atlas demo](https://calderwong.github.io/hapa-node-atlas/)
+<!-- HAPA_NODE_ATLAS_DEMO:END -->
+
+
+## Maintainer checks
+
+See the [agent guide](AGENTS.md) for verification steps and data boundaries. The [manifest](hapa-node.json) identifies this project. A checkout alone does not start a service.
+
+## Interface coverage
+
+| Capability | UI | API | CLI | Data source | Authorization | Verification | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Review the public Electron and React Hapa AG workbench | Electron workbench | Provider calls require configuration | Type checking only for this check | Isolated profile | Public examples only | [Scoped check](AGENTS.md#verification) | Public prototype |
